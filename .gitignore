@@ -1,0 +1,33 @@
+# General
+.DS_Store
+.env
+.env.*
+!.env.example
+.vscode/
+.idea/
+*.swp
+
+# C++
+build/
+cmake-build-*/
+compile_commands.json
+*.o
+*.a
+*.dylib
+*.dll
+*.so
+
+# Flutter/Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.pub-cache/
+build/
+coverage/
+*.iml
+
+# Native signing and secrets
+*.p12
+*.mobileprovision
+*.keystore
+key.properties
