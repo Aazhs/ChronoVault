@@ -62,6 +62,10 @@ Connect Flutter to the C ABI behind an injectable `CoreService`. Map native erro
 
 Add accessibility, keyboard shortcuts, localization structure, crash reporting hooks, secure-storage integration, UI tests, and release packaging workflows for all four platforms.
 
+### CV-13 AI Version Review
+
+Build the opt-in review pipeline over deterministic diffs. Define a provider interface, privacy and consent settings, prompt/context limits, model metadata, review caching, retry and failure states, and UI for summaries, risk flags, side-by-side comparison, and version recommendations. AI output must remain advisory and must never modify files automatically. Add a fake provider for tests and keep cloud-provider credentials out of clients where possible.
+
 ## Joint integration milestones
 
 ### M1 — Contract freeze
@@ -75,6 +79,10 @@ Create, edit, undo, redo, branch, compare, and restore a file locally with the r
 ### M3 — Cloud vertical slice
 
 Authenticate, upload a version, open the same workspace on a second device, download history, and show a deliberate conflict as a branch.
+
+### M3.5 — Explainable history
+
+Select two versions, render the exact diff, request an AI Version Review with explicit consent, cache the result, and show the summary beside the diff. Verify that the feature still works with AI disabled.
 
 ### M4 — Release candidate
 

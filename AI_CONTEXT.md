@@ -10,6 +10,7 @@ You are contributing to ChronoVault, a cross-platform Git-like file recovery app
 - Keep the app usable offline and synchronize safely later.
 - Preserve history. Never silently destroy a branch or overwrite a newer version.
 - Keep UI responsive. Long file and network work must be cancellable and off the UI thread.
+- Make AI Version Review opt-in, explainable, and advisory. Exact diffs remain authoritative.
 
 ## Data-structure requirements
 
@@ -23,6 +24,8 @@ The implementation must visibly and testably use a custom undo stack and redo st
 - Add tests with every feature and document public APIs.
 - Preserve the C ABI once Flutter integration begins. Extend it compatibly.
 - Use fakes and fixtures so each developer can work independently.
+- Never let an AI response rewrite a file, approve a destructive action, or replace a deterministic diff.
+- Minimize AI context, protect sensitive content, record provider/model metadata, and handle unavailable or incorrect AI responses gracefully.
 - Ask before changing the architecture, storage model, or public interface.
 
 ## Definition of done

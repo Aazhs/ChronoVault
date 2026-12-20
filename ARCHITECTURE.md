@@ -38,6 +38,12 @@ The client may access Supabase directly for the initial release. Edge Functions 
 
 Each operation has a globally unique ID, workspace ID, device ID, parent version ID, Lamport timestamp, and content hash. Devices write locally first, enqueue an upload, and reconcile remote operations by parent/version IDs. A divergent edit becomes a visible branch. Automatic destructive merging is out of scope for the first release.
 
+## AI Version Review
+
+The review feature compares two immutable versions using a deterministic line or structured diff. The diff is the authoritative record. An opt-in `ReviewProvider` receives the diff, file type, and limited surrounding context and returns a summary, categorized changes, possible risks, and a comparison recommendation. Reviews are stored against the pair of version IDs and the provider/model version so they can be cached and reproduced.
+
+AI must never directly rewrite files or decide which version is correct. Users can regenerate, dismiss, or delete a review. Sensitive file types can be excluded by workspace policy. The provider is injectable so the first release can use a cloud API, while a future local model can use the same interface. If no provider is configured, exact diffs and manual comparison remain fully available.
+
 ## Security requirements
 
 - Encrypt sensitive snapshot content before upload.
@@ -45,3 +51,4 @@ Each operation has a globally unique ID, workspace ID, device ID, parent version
 - Use Supabase RLS and least-privilege policies.
 - Validate paths against workspace roots to prevent traversal.
 - Treat remote metadata as untrusted until hashes and parent links are verified.
+- Treat AI output as advisory and potentially incorrect. Never use it as an authorization or integrity decision.
