@@ -1,0 +1,254 @@
+import 'dart:convert';
+
+import 'package:chronovault/app/app.dart';
+import 'package:chronovault/app/crash_reporting.dart';
+import 'package:chronovault/app/providers.dart';
+import 'package:chronovault/app/router.dart';
+import 'package:chronovault/app/routes.dart';
+import 'package:chronovault/cloud/cloud_providers.dart';
+import 'package:chronovault/cloud/fake_cloud_repository.dart';
+import 'package:chronovault/core/contracts/contracts.dart';
+import 'package:chronovault/core/factory/core_factory.dart';
+import 'package:chronovault/core/mock/mock_core_service.dart';
+import 'package:chronovault/core/prefs/app_preferences.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+class _Reporter extends LocalLogCrashReporter {
+  @override
+  Future<String?> logPath() async => '/logs/crash.log';
+}
+
+extension on WidgetTester {
+  Future<ProviderContainer> start([String route = AppRoutes.workspace]) async {
+    view.devicePixelRatio = 1;
+    view.physicalSize = const Size(1200, 1600);
+    addTearDown(view.reset);
+    final container = ProviderContainer(
+      overrides: [
+        preferencesProvider.overrideWithValue(
+          InMemoryAppPreferences(onboardingDone: true, lastWorkspace: '/demo'),
+        ),
+        coreSelectionProvider.overrideWith((ref) {
+          final core = MockCoreService(stepDelay: Duration.zero);
+          ref.onDispose(core.dispose);
+          return CoreSelection(core, CoreBackend.mock, 'test');
+        }),
+        stateDirResolverProvider.overrideWithValue((_) async => '/state'),
+        cloudRepositoryProvider.overrideWithValue(
+          FakeCloudRepository(FakeCloudServer()),
+        ),
+        onlineProvider.overrideWith((_) => Stream.value(true)),
+        crashReporterProvider.overrideWithValue(_Reporter()),
+      ],
+    );
+    addTearDown(container.dispose);
+    await pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const ChronoVaultApp(),
+      ),
+    );
+    await pumpAndSettle();
+    if (route != AppRoutes.workspace) await go(container, route);
+    return container;
+  }
+
+  Future<void> go(ProviderContainer container, String route) async {
+    container.read(routerProvider).go(route);
+    await pumpAndSettle();
+  }
+
+  Future<void> tapAndSettle(Finder target) async {
+    await tap(target);
+    await pumpAndSettle();
+  }
+}
+
+void main() {
+  testWidgets(
+    'workspace creates a file and lists it after leaving the editor',
+    (tester) async {
+      final c = await tester.start();
+      for (final name in ['README.md', 'todo.md', 'hello.txt']) {
+        expect(find.text(name), findsOneWidget);
+      }
+      await tester.tapAndSettle(find.text('New file'));
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextField),
+        ),
+        'today.md',
+      );
+      final dialog = ModalRoute.of(tester.element(find.byType(AlertDialog)))!;
+      // promptText disposes its controller on pop while the closing dialog
+      // still reads it. Remove this workaround when the dialog owns its state.
+      // ignore: invalid_use_of_protected_member
+      dialog.controller!.reverseDuration = Duration.zero;
+      await tester.tapAndSettle(find.text('Create'));
+      expect(find.text('today.md'), findsOneWidget);
+      c.read(routerProvider).pop();
+      await tester.pumpAndSettle();
+      expect(find.text('today.md'), findsOneWidget);
+    },
+  );
+
+  testWidgets('editor saves one version and undo restores the original file', (
+    tester,
+  ) async {
+    final c = await tester.start(AppRoutes.editor('src/hello.txt'));
+    final core = c.read(coreServiceProvider);
+    final before = await core.history();
+    expect(find.text('hello\nworld\n'), findsOneWidget);
+    await tester.enterText(find.byType(EditableText), 'changed');
+    await tester.pump();
+    await tester.tapAndSettle(find.text('Save'));
+    expect(
+      (await core.history()).versions,
+      hasLength(before.versions.length + 1),
+    );
+    expect(utf8.decode(await core.readFile('src/hello.txt')), 'changed');
+    await core.undo();
+    expect(utf8.decode(await core.readFile('src/hello.txt')), 'hello\nworld\n');
+  });
+
+  testWidgets('history offers comparison after two versions are selected', (
+    tester,
+  ) async {
+    await tester.start(AppRoutes.history);
+    for (final label in ['All branches', 'main (current)', 'experiment']) {
+      expect(find.widgetWithText(ChoiceChip, label), findsOneWidget);
+    }
+    await tester.tapAndSettle(find.text('create README.md'));
+    expect(find.text('Compare'), findsNothing);
+    await tester.tapAndSettle(find.text('edit README.md'));
+    expect(
+      find.widgetWithText(FloatingActionButton, 'Compare'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('compare displays removed and added lines of a modified file', (
+    tester,
+  ) async {
+    final c = await tester.start();
+    final core = c.read(coreServiceProvider);
+    final before = (await core.history()).head;
+    await core.execute(
+      OperationRequest.edit('src/hello.txt', 'hello\nthere\n'),
+    );
+    await tester.go(c, AppRoutes.compare(before, (await core.history()).head));
+    for (final label in [
+      'modified',
+      'src/hello.txt',
+      '-',
+      'world',
+      '+',
+      'there',
+    ]) {
+      expect(find.text(label), findsOneWidget);
+    }
+  });
+
+  testWidgets('recovery brings back a deleted file with its contents', (
+    tester,
+  ) async {
+    final c = await tester.start();
+    final core = c.read(coreServiceProvider);
+    await core.execute(OperationRequest.delete('src/hello.txt'));
+    await tester.go(c, AppRoutes.recovery);
+    final row = find.widgetWithText(ListTile, 'src/hello.txt');
+    await tester.tapAndSettle(
+      find.descendant(of: row, matching: find.text('Bring back')),
+    );
+    expect(utf8.decode(await core.readFile('src/hello.txt')), 'hello\nworld\n');
+    expect(row, findsNothing);
+  });
+
+  testWidgets('Undo top moves an item from undo to redo', (tester) async {
+    await tester.start(AppRoutes.stacks);
+    expect(find.text('Undo stack (2)'), findsOneWidget);
+    expect(find.text('Redo stack (1)'), findsOneWidget);
+    await tester.tapAndSettle(find.text('Undo top'));
+    expect(find.text('Undo stack (1)'), findsOneWidget);
+    expect(find.text('Redo stack (2)'), findsOneWidget);
+  });
+
+  testWidgets('time travel restores an earlier revision', (tester) async {
+    final c = await tester.start(AppRoutes.fileHistory('README.md'));
+    final core = c.read(coreServiceProvider);
+    expect(find.byType(Slider), findsOneWidget);
+    expect(
+      utf8.decode(await core.readFile('README.md')),
+      contains('Every change is recorded.'),
+    );
+    await tester.tapAndSettle(find.byTooltip('Older'));
+    await tester.tapAndSettle(find.text('Restore this version'));
+    expect(
+      utf8.decode(await core.readFile('README.md')),
+      '# Demo workspace\n\nWelcome to ChronoVault.\n',
+    );
+  });
+
+  testWidgets('sync offers to link a folder after sign-up', (tester) async {
+    final c = await tester.start(AppRoutes.sync);
+    expect(find.text('Sync across your devices'), findsOneWidget);
+    expect(find.text('Sign in'), findsOneWidget);
+    await c
+        .read(cloudRepositoryProvider)!
+        .signUp(email: 'user@example.com', password: 'test-password');
+    await tester.pumpAndSettle();
+    expect(find.text('Start syncing'), findsOneWidget);
+    expect(find.text('user@example.com'), findsOneWidget);
+  });
+
+  testWidgets('sign-in validates both email and password', (tester) async {
+    await tester.start(AppRoutes.signIn);
+    await tester.enterText(find.byType(TextFormField).first, 'invalid');
+    await tester.enterText(find.byType(TextFormField).last, 'short');
+    await tester.tapAndSettle(find.widgetWithText(FilledButton, 'Sign in'));
+    expect(find.text('Enter your email'), findsOneWidget);
+    expect(find.text('Use at least 8 characters'), findsOneWidget);
+  });
+
+  testWidgets('settings shows all sections and local diagnostics', (
+    tester,
+  ) async {
+    await tester.start(AppRoutes.settings);
+    for (final label in [
+      'Appearance',
+      'Workspace',
+      'Cloud',
+      'Privacy & AI',
+      'Diagnostics',
+      'Keyboard shortcuts',
+    ]) {
+      expect(
+        find.descendant(of: find.byType(ListView), matching: find.text(label)),
+        findsOneWidget,
+      );
+    }
+    for (final text in [
+      '/demo',
+      'Demo core (in-memory)',
+      'test',
+      '/logs/crash.log',
+      '1.0.0',
+    ]) {
+      expect(find.text(text), findsOneWidget);
+    }
+  });
+
+  testWidgets('settings persists opt-ins and verifies history', (tester) async {
+    final c = await tester.start(AppRoutes.settings);
+    final prefs = c.read(preferencesProvider);
+    await tester.tapAndSettle(find.text('Sync automatically'));
+    expect(prefs.autoSync, isFalse);
+    await tester.tapAndSettle(find.text('Allow AI version review'));
+    expect(prefs.aiReviewConsent, isTrue);
+    await tester.tapAndSettle(find.text('Verify history integrity'));
+    expect(find.textContaining('History verified'), findsOneWidget);
+  });
+}

@@ -1,23 +1,77 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/crash_reporting.dart';
 import '../../app/providers.dart';
+import '../../app/routes.dart';
+import '../../cloud/cloud_providers.dart';
+import '../../core/factory/core_factory.dart';
 import '../../l10n/app_localizations.dart';
+import '../common/core_ui.dart';
 
-/// Route `/settings`. Minimal working example of the preference providers;
-/// CV-12 owns the full settings experience.
-class SettingsPage extends ConsumerWidget {
+final _logPathProvider = FutureProvider<String?>((ref) async {
+  final reporter = ref.watch(crashReporterProvider);
+  return reporter is LocalLogCrashReporter ? await reporter.logPath() : null;
+});
+
+/// Workspace, account and device preferences for the current installation.
+class SettingsPage extends ConsumerStatefulWidget {
   const SettingsPage({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends ConsumerState<SettingsPage> {
+  Future<void> _verify() async {
+    final result = await runCoreAction(
+      context,
+      ref.read(coreServiceProvider).verify,
+    );
+    if (mounted && result != null) {
+      showMessage(
+        context,
+        'History verified. ${result.versions} versions and ${result.operations} operations checked.',
+      );
+    }
+  }
+
+  Future<void> _setAutoSync(bool value) async {
+    await runCoreAction(context, () async {
+      await ref.read(preferencesProvider).setAutoSync(value);
+      if (!mounted) return;
+      ref.invalidate(syncControllerProvider);
+      setState(() {});
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final selection = ref.watch(coreSelectionProvider);
+    final user = ref.watch(cloudUserProvider).value;
+    final logPath = ref.watch(_logPathProvider).value;
+    final ready = ref.watch(coreSessionProvider).value == true;
+    Widget heading(String text) => Semantics(
+      header: true,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 20, 16, 4),
+        child: Text(
+          text,
+          style: Theme.of(context).textTheme.titleMedium
+              ?.copyWith(color: Theme.of(context).colorScheme.primary),
+        ),
+      ),
+    );
     final l10n = AppLocalizations.of(context);
     final mode = ref.watch(themeModeProvider);
     final consent = ref.watch(aiReviewConsentProvider);
     return Scaffold(
       appBar: AppBar(title: Text(l10n.titleSettings)),
       body: ListView(
+        padding: const EdgeInsets.only(bottom: 24),
         children: [
+          heading('Appearance'),
           ListTile(
             title: Text(l10n.settingsTheme),
             subtitle: SegmentedButton<ThemeMode>(
@@ -40,11 +94,76 @@ class SettingsPage extends ConsumerWidget {
                   ref.read(themeModeProvider.notifier).set(s.first),
             ),
           ),
+          heading('Workspace'),
+          ListTile(
+            title: const Text('Current folder'),
+            subtitle: Text(
+              ref.watch(workspaceRootProvider) ?? 'No folder selected',
+            ),
+          ),
+          ListTile(
+            title: const Text('Change workspace'),
+            onTap: () => context.go(AppRoutes.onboardingRoute(change: true)),
+          ),
+          ListTile(
+            title: const Text('Verify history integrity'),
+            enabled: ready,
+            onTap: ready ? _verify : null,
+          ),
+          heading('Cloud'),
+          if (user == null)
+            ListTile(
+              title: const Text('Sign in'),
+              onTap: () => context.push(AppRoutes.signIn),
+            )
+          else
+            ListTile(title: Text(user.email ?? 'Signed in')),
+          SwitchListTile(
+            title: const Text('Sync automatically'),
+            subtitle: const Text(
+              'Sync linked folders after changes and when you reconnect.',
+            ),
+            value: ref.watch(preferencesProvider).autoSync,
+            onChanged: _setAutoSync,
+          ),
+          heading('Privacy & AI'),
           SwitchListTile(
             title: Text(l10n.settingsAiConsent),
-            subtitle: Text(l10n.settingsAiConsentHint),
+            subtitle: Text(
+              '${l10n.settingsAiConsentHint} '
+              'Files likely to contain secrets, such as .env files and private keys, are never sent for AI review.',
+            ),
             value: consent,
             onChanged: (v) => ref.read(aiReviewConsentProvider.notifier).set(v),
+          ),
+          heading('Diagnostics'),
+          ListTile(
+            title: Text(
+              selection.backend == CoreBackend.native
+                  ? 'Native core (libchronovault)'
+                  : 'Demo core (in-memory)',
+            ),
+            subtitle: selection.reason == null ? null : Text(selection.reason!),
+          ),
+          if (logPath != null)
+            ListTile(
+              title: const Text('Local crash log'),
+              subtitle: SelectableText(logPath),
+            ),
+          const ListTile(title: Text('App version'), subtitle: Text('1.0.0')),
+          heading('Keyboard shortcuts'),
+          const ListTile(title: Text('Undo'), subtitle: Text('Cmd/Ctrl+Z')),
+          const ListTile(
+            title: Text('Redo'),
+            subtitle: Text('Cmd/Ctrl+Shift+Z or Ctrl+Y'),
+          ),
+          const ListTile(
+            title: Text('Save in editor'),
+            subtitle: Text('Cmd/Ctrl+S'),
+          ),
+          const ListTile(
+            title: Text('Older or newer version in time travel'),
+            subtitle: Text('Left and right arrow keys'),
           ),
         ],
       ),
