@@ -1,0 +1,135 @@
+# Getting started
+
+How to set up, build, test and run every part of ChronoVault. For what each module does, see the module docs: [app.md](app.md), [supabase.md](supabase.md), [core/ops.md](core/ops.md), [core/graph.md](core/graph.md), [core/snapshot.md](core/snapshot.md), [core/sync.md](core/sync.md).
+
+## Current state (read this first)
+
+- **The app uses a mock core.** It runs on `MockCoreService`, an in-memory fake seeded with a demo workspace. It is not yet connected to the C++ core: the C ABI implementation is CV-06 and the Dart FFI binding is CV-11.
+- **Supabase isn't connected yet.** The app doesn't use it until CV-10. The schema and SQL tests already work on their own.
+- **The C++ core works on its own** and is fully testable from the command line.
+
+## 1. Prerequisites
+
+| Tool | Needed for | Install (macOS) |
+|------|------------|-----------------|
+| CMake ≥ 3.24 and a C++20 compiler (Clang 15+, GCC 12+, MSVC 2022) | C++ core | `brew install cmake`, plus Xcode Command Line Tools |
+| Flutter (stable channel, Dart ≥ 3.14) | App | <https://docs.flutter.dev/get-started/install> or `brew install --cask flutter` |
+| Xcode (full app, not just Command Line Tools) and CocoaPods | Running on macOS or iOS | App Store, then `sudo xcode-select -s /Applications/Xcode.app` and `brew install cocoapods` |
+| Android Studio with the Android SDK | Running on Android | <https://developer.android.com/studio> |
+| Visual Studio 2022 with the "Desktop development with C++" workload | Running on Windows | – |
+| PostgreSQL 17 | SQL tests without Docker | `brew install postgresql@17` |
+| Supabase CLI and Docker | Optional: full local Supabase stack | `brew install supabase/tap/supabase` and Docker Desktop |
+
+Run `flutter doctor` afterwards. It tells you exactly what's still missing for each platform.
+
+## 2. C++ core
+
+From the repo root:
+
+```sh
+cmake -S . -B build -DCV_WARNINGS_AS_ERRORS=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+Expect 15 test executables to pass.
+
+Useful variations:
+
+```sh
+# Debug build with AddressSanitizer and UBSan (this is what caught the dangling-reference bugs)
+cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+cmake --build build-asan -j && ctest --test-dir build-asan
+
+# Run only one module's tests
+ctest --test-dir build -R sync      # or ops / graph / snapshot / foundation
+
+# Build a single module
+cmake --build build --target cv_graph
+```
+
+Editor support: `ln -sf build/compile_commands.json compile_commands.json` (the link is gitignored).
+
+## 3. Flutter app
+
+```sh
+cd app
+flutter pub get
+flutter analyze        # expect: No issues found!
+flutter test           # expect: All tests passed!
+```
+
+Run it on a platform you have the toolchain for:
+
+```sh
+flutter devices                 # lists available targets
+flutter run -d macos            # needs full Xcode + CocoaPods
+flutter run -d windows          # on a Windows machine
+flutter run -d <android-id>     # an emulator or device from `flutter devices`
+flutter run -d <ios-sim-id>     # open -a Simulator first; needs Xcode
+```
+
+On first launch you'll see onboarding. Pick a workspace folder (desktop and Android) or use the app's Documents folder (iOS). The demo data comes from the mock core.
+
+Hot reload: press `r` in the `flutter run` terminal. Press `R` for a hot restart.
+
+### Quick look in a browser (unsupported target)
+
+Web isn't one of the product targets, and `app/` has no `web/` folder. To glance at the UI without Xcode, build a throwaway copy:
+
+```sh
+cp -R app /tmp/cv-web && cd /tmp/cv-web
+flutter create --platforms=web --project-name chronovault .
+flutter build web
+cd build/web && python3 -m http.server 8765   # then open http://localhost:8765
+```
+
+Known limitation: on the web, the onboarding button "Use the app folder" does nothing, because there is no local folder to use. So you can't get past the first screen. Use a desktop or mobile target for real testing.
+
+## 4. Supabase
+
+SQL tests with only PostgreSQL installed. The script starts and stops its own temporary cluster:
+
+```sh
+CV_START_TEMP_CLUSTER=1 bash supabase/tests/run_local.sh   # expect: RESULT: PASS
+```
+
+Against an existing Postgres server: `PGHOST=localhost PGPORT=5432 PGUSER=postgres bash supabase/tests/run_local.sh`.
+
+A full local Supabase stack needs Docker and the Supabase CLI:
+
+```sh
+supabase start          # prints the API URL and anon key
+supabase db reset       # applies migrations/ then seed.sql
+```
+
+Credentials: copy `.env.example` to `.env` and fill in `SUPABASE_URL` and `SUPABASE_ANON_KEY`. `.env` is gitignored. Never commit keys, and never ship the service-role key in the app. The app will read these settings from CV-10 onwards.
+
+`supabase/tests/stubs/supabase_stubs.sql` is test-only. Never apply it to a real project.
+
+## 5. Everything at once (pre-PR check)
+
+```sh
+cmake -S . -B build -DCV_WARNINGS_AS_ERRORS=ON && cmake --build build -j && ctest --test-dir build \
+  && (cd app && flutter analyze && flutter test) \
+  && CV_START_TEMP_CLUSTER=1 bash supabase/tests/run_local.sh
+```
+
+## 6. Repository layout
+
+```
+core/          C++20 core: include/chronovault (public headers), src/<module>, tests/<module>
+contracts/     Frozen JSON schema, error codes, fixtures shared by C++, Dart and SQL
+app/           Flutter app (lib/app shell, lib/core contracts + CoreService, lib/features/*)
+supabase/      Migrations, RLS, RPCs, seed and SQL tests
+docs/          This guide and per-module documentation
+tasks.md       Plan, status table and add-on backlog
+```
+
+## 7. Troubleshooting
+
+- **`xcodebuild requires Xcode, but active developer directory ... CommandLineTools`:** install full Xcode, then run `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`.
+- **`flutter devices` shows nothing:** run `flutter doctor -v`, then start an emulator with `flutter emulators --launch <id>` or open the iOS Simulator.
+- **CMake configure fails in a module:** each module under `core/src/<module>/CMakeLists.txt` is added automatically, and a missing source file breaks configuration for everything. Build a single target with `--target` to isolate the problem.
+- **Port 54329 in use during SQL tests:** another temporary cluster is still running. Stop it with `pg_ctl -D <dir> stop`, or set `PGPORT` to a free port.

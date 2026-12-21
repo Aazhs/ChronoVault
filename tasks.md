@@ -20,7 +20,20 @@ The plan is designed for two developers working simultaneously. Each workstream 
 | CV-11 FFI integration | ⏳ Not started | `CoreService` interface + mock ready | Depends on CV-06 C ABI implementation |
 | CV-12 Product hardening | ⏳ Not started | — | — |
 | CV-13 AI Version Review | ⏳ Not started | `version_reviews` table exists (CV-09) | — |
+| CV-14 Tamper-evident history | 🟢 Committed, not started | — | Add-on #1 |
+| CV-15 End-to-end encryption | 🟢 Committed, not started | `IBlobCipher` boundary exists (CV-04) | Add-on #2 |
+| CV-16 Delta sync stats | 🔵 Backlog | — | Add-on #3 |
+| CV-17 `cv` CLI | 🟢 Committed, not started | — | Add-on #4 |
+| CV-18 Auto-capture file watcher | 🟡 After M2 | — | Add-on #5 |
+| CV-19 Time-travel scrubber | 🔵 Backlog | — | Add-on #6 |
+| CV-20 Structure-aware diffs | 🔵 Backlog | — | Add-on #7 |
+| CV-21 Natural-language history search | ⚪ Later | — | Add-on #8 |
+| CV-22 Retention and storage dashboard | ⚪ Later | — | Add-on #9 |
 | M2–M4 | ⏳ Pending | — | — |
+
+Legend: 🟢 committed to now, 🟡 after M2 if on schedule, 🔵 high-impact backlog, ⚪ nice to have later.
+
+Setup and run instructions for everything are in [docs/getting-started.md](docs/getting-started.md).
 
 **How to verify:**
 
@@ -101,6 +114,81 @@ Add accessibility, keyboard shortcuts, localization structure, crash reporting h
 ### CV-13 AI Version Review
 
 Build the opt-in review pipeline over deterministic diffs. Define a provider interface, privacy and consent settings, prompt/context limits, model metadata, review caching, retry and failure states, and UI for summaries, risk flags, side-by-side comparison, and version recommendations. AI output must remain advisory and must never modify files automatically. Add a fake provider for tests and keep cloud-provider credentials out of clients where possible.
+
+## Add-ons (ranked by impact vs effort)
+
+**Decision:** commit to CV-14, CV-15 and CV-17 now, since CV-03 and CV-04 already provide most of the groundwork. Add CV-18 after M2 if the schedule allows. Every add-on follows the AI_CONTEXT.md definition of done: implementation, tests, error handling, docs and a reproducible verification command.
+
+### High impact, low effort
+
+#### CV-14 Tamper-evident history (Developer 1) — add-on #1
+
+Each version also hashes its parent's hash, Merkle/Git-style: `version_hash = sha256(canonical(version fields, operation hash, manifest_hash, sorted parent version_hashes))`. This lets us pitch "provable, audit-ready history".
+- **Core:** compute the hash on insert in `graph::VersionTree`, run `verify_chain()` on load and on every import, and return `integrity_failure` on mismatch.
+- **Contract:** add an optional `version_hash` field to `Version` and an append-only `version_hash` column in Supabase, with a server-side recomputation check later.
+- **Sync:** remote versions whose hash doesn't recompute are rejected, never silently accepted.
+- **Effort:** about a day, since SHA-256 and canonical manifest hashing already exist.
+
+#### CV-15 End-to-end, zero-knowledge encryption (Developer 1 core, Developer 2 key UX) — add-on #2
+
+Chunks are encrypted on the device, so Supabase only ever stores ciphertext. Content hashes stay over plaintext for dedup, so blob names must not leak content.
+- **Core:** a production `IBlobCipher` using a platform AEAD (AES-256-GCM or XChaCha20-Poly1305), with per-chunk nonces and the key id stored in the blob header. Address uploaded blobs by keyed hash (HMAC of the plaintext hash) so the server can't confirm guessed content.
+- **Keys:** a workspace key wrapped per device and per member. The master key lives in platform secure storage (Keychain, Keystore, DPAPI). Add recovery-key export, and a rotation plan written up even if rotation itself ships later.
+- **App:** setup and unlock flow, a recovery-key screen, and clear "we can't recover your data without this key" copy.
+- **Tests:** tampered ciphertext gives `crypto_error`, the wrong key fails, and nothing readable reaches the fake transport or storage.
+
+#### CV-16 Delta sync stats (Developer 1 counters, Developer 2 UI) — add-on #3
+
+Only new chunks get uploaded, so the UI can show something like "3.2 MB changed, 48 KB uploaded". This makes the dedup work visible.
+- **Core:** the snapshot and sync paths report logical bytes changed, new chunk bytes, reused chunk bytes and uploaded bytes. Expose this through a JSON field on snapshot and sync results (additive ABI change).
+- **App:** a per-sync summary chip plus totals on the sync screen.
+
+#### CV-17 `cv` CLI on the C ABI (Developer 1) — add-on #4
+
+A small command-line tool linked against the same C ABI as Flutter. It's useful for testing and demos and proves the core works without the UI.
+- **Commands:** `cv init`, `cv status`, `cv exec create|edit|rename|move|delete`, `cv undo`, `cv redo`, `cv log`, `cv branch`, `cv checkout`, `cv diff A B`, `cv restore`, `cv snapshot`, `cv sync --mock`, `cv verify` (with CV-14). Output is human-readable by default with a `--json` flag.
+- **Tests:** CTest end-to-end scripts that drive a temp workspace.
+- **Dependency:** needs the CV-06 C ABI implementation. Build it alongside CV-06, since it's the ABI's first real consumer.
+
+### High impact, medium effort
+
+#### CV-18 Auto-capture with a file watcher (Developer 1) — add-on #5, after M2
+
+Snapshot automatically on save, like Time Machine for a folder. This turns the product from manual version control into a safety net that just runs.
+- **Watchers:** use efsw, or native watchers (ReadDirectoryChangesW on Windows, FSEvents on macOS, inotify on Linux and Android) behind an `IWorkspaceWatcher` interface with a fake for tests.
+- **Behaviour:** debounce and coalesce bursts, write ignore rules (temp and swap files, `.chronovault`), and limit watching to the selected workspace root. It must never watch the whole device.
+- **Resilience:** pause and resume, battery and size limits on mobile, and a periodic rescan as a fallback, since iOS has no background watching.
+- **Records:** captured changes become ordinary operations, so undo, history and sync work unchanged.
+
+#### CV-19 Time-travel scrubber (Developer 2) — add-on #6
+
+A slider that scrubs through a file's history. It's the best demo moment.
+- **App:** per-file version list (from history and manifests), a slider with ticks per version, and live preview with the diff against the previous position. Add keyboard arrows and a "restore this version" action that records a restore operation.
+- **Performance:** prefetch and cache neighbouring versions, and keep it smooth on large histories.
+
+#### CV-20 Structure-aware diffs (Developer 1 core, Developer 2 rendering) — add-on #7
+
+Use tree-sitter for code, JSON and Markdown. This also makes the AI review much better.
+- **Core:** a `StructuredDiff` alongside the line diff, with added, removed, moved and changed nodes (functions, keys, headings). The line diff stays the authoritative fallback.
+- **Grammars:** ship a small set first (JSON, Markdown, Dart, C++, TypeScript, Python). Unknown types fall back to the line diff.
+- **App:** node-level change list, collapse of unchanged regions, and structured context passed to `ReviewProvider` (CV-13).
+
+### Nice to have later
+
+#### CV-21 Natural-language history search (Developer 2) — add-on #8
+
+Queries like "the version where I added the pricing table", built on the AI review pipeline (CV-13).
+- **Index:** review summaries and diff metadata, with embeddings or keyword search, cached per version pair.
+- **Rules:** opt-in and advisory. Results link to versions and exact diffs.
+
+#### CV-22 Retention policies and storage dashboard (both developers) — add-on #9
+
+- **Core:** retention rules such as keep all for 7 days, daily for 30 days, then weekly. Rules never drop branch heads or pinned versions. This needs a chunk reference count and garbage collection, which fills the current `IContentStore` delete/list gap.
+- **App:** a storage dashboard showing logical size, stored size and how much dedup saved, per workspace.
+
+### Skip: real-time collaborative editing (CRDTs)
+
+Out of scope. It's a scope trap that could easily take longer than the rest of the project, and the current plan is already big for two people. Divergent edits remain visible branches (see ARCHITECTURE.md, Sync model).
 
 ## Joint integration milestones
 
