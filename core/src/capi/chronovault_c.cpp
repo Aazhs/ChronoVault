@@ -54,7 +54,7 @@ std::filesystem::path utf8_path(const char* s) {
 /// path -> UTF-8 std::string with '/' separators.
 std::string utf8_string(const std::filesystem::path& p) {
     auto u = p.generic_u8string();
-    return std::string(u.begin(), u.end());
+    return std::string(reinterpret_cast<const char*>(u.data()), u.size());  // same bytes, no char8_t->char conversion
 }
 
 /// Runs `body` and converts any escaping exception into CV_ERR_INTERNAL.

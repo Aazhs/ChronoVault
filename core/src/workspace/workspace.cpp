@@ -359,7 +359,7 @@ struct Workspace::Impl {
         std::vector<const Version*> chain;
         std::string cur = version_id;
         std::shared_ptr<const FileMap> base;
-        while (true) {
+        for (;;) {
             if (auto it = file_maps.find(cur); it != file_maps.end()) { base = it->second; break; }
             const Version* v = tree->find_version(cur);
             if (!v) return err(ErrorCode::integrity_failure, "version chain broken at " + cur);

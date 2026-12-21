@@ -28,6 +28,9 @@ enable_testing()
 add_library(cv_options INTERFACE)
 if(MSVC)
     target_compile_options(cv_options INTERFACE /W4 /permissive-)
+    # C4996 flags portable C functions (fopen, sscanf) as "unsafe" in favour of
+    # Microsoft-only *_s variants; keep the portable code and silence it.
+    target_compile_definitions(cv_options INTERFACE _CRT_SECURE_NO_WARNINGS)
     if(CV_WARNINGS_AS_ERRORS)
         target_compile_options(cv_options INTERFACE /WX)
     endif()

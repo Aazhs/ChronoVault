@@ -33,11 +33,27 @@ CV_TEST(uuid_parse_roundtrip_and_rejects_garbage) {
     CV_CHECK(!Uuid::v4().is_nil());
 }
 
+// The numeric codes are part of the frozen C ABI: checked at compile time, for
+// every code (a runtime comparison of two constants is MSVC warning C4127).
+static_assert(static_cast<int>(ErrorCode::ok) == CV_OK);
+static_assert(static_cast<int>(ErrorCode::invalid_argument) == CV_ERR_INVALID_ARGUMENT);
+static_assert(static_cast<int>(ErrorCode::not_found) == CV_ERR_NOT_FOUND);
+static_assert(static_cast<int>(ErrorCode::already_exists) == CV_ERR_ALREADY_EXISTS);
+static_assert(static_cast<int>(ErrorCode::io_error) == CV_ERR_IO);
+static_assert(static_cast<int>(ErrorCode::path_outside_workspace) == CV_ERR_PATH_OUTSIDE_WORKSPACE);
+static_assert(static_cast<int>(ErrorCode::integrity_failure) == CV_ERR_INTEGRITY);
+static_assert(static_cast<int>(ErrorCode::stack_underflow) == CV_ERR_STACK_UNDERFLOW);
+static_assert(static_cast<int>(ErrorCode::invalid_state) == CV_ERR_INVALID_STATE);
+static_assert(static_cast<int>(ErrorCode::cycle_detected) == CV_ERR_CYCLE_DETECTED);
+static_assert(static_cast<int>(ErrorCode::conflict) == CV_ERR_CONFLICT);
+static_assert(static_cast<int>(ErrorCode::cancelled) == CV_ERR_CANCELLED);
+static_assert(static_cast<int>(ErrorCode::serialization_error) == CV_ERR_SERIALIZATION);
+static_assert(static_cast<int>(ErrorCode::unsupported) == CV_ERR_UNSUPPORTED);
+static_assert(static_cast<int>(ErrorCode::transport_error) == CV_ERR_TRANSPORT);
+static_assert(static_cast<int>(ErrorCode::crypto_error) == CV_ERR_CRYPTO);
+static_assert(static_cast<int>(ErrorCode::internal) == CV_ERR_INTERNAL);
+
 CV_TEST(error_codes_match_c_abi) {
-    CV_CHECK_EQ(static_cast<int>(ErrorCode::stack_underflow), CV_ERR_STACK_UNDERFLOW);
-    CV_CHECK_EQ(static_cast<int>(ErrorCode::path_outside_workspace), CV_ERR_PATH_OUTSIDE_WORKSPACE);
-    CV_CHECK_EQ(static_cast<int>(ErrorCode::crypto_error), CV_ERR_CRYPTO);
-    CV_CHECK_EQ(static_cast<int>(ErrorCode::internal), CV_ERR_INTERNAL);
     CV_CHECK_EQ(to_string(ErrorCode::cycle_detected), std::string_view("cycle_detected"));
     CV_CHECK(error_code_from_string("conflict") == ErrorCode::conflict);
     CV_CHECK(error_code_from_string("nope") == ErrorCode::internal);

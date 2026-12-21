@@ -71,6 +71,13 @@ struct Failure {
 
 std::string short_id(const std::string& id) { return id.substr(0, 8); }
 
+/// The C ABI takes UTF-8. On Windows path::string() is the ANSI code page,
+/// which mangles non-ASCII folder names, so convert explicitly.
+std::string utf8(const fs::path& p) {
+    auto u = p.u8string();
+    return std::string(reinterpret_cast<const char*>(u.data()), u.size());  // same bytes, no char8_t->char conversion
+}
+
 std::string new_uuid() {
     std::random_device rd;
     std::mt19937_64 rng((static_cast<std::uint64_t>(rd()) << 32) ^ rd());
@@ -163,7 +170,7 @@ struct Session {
             device = new_uuid();
             write_all(dev_file, device + "\n");
         }
-        std::string r = root.string(), s = state.string();
+        std::string r = utf8(root), s = utf8(state);
         Json info = abi([&](char** o) {
             return cv_engine_open_workspace(r.c_str(), s.c_str(), device.c_str(),
                                             workspace_id.empty() ? nullptr : workspace_id.c_str(), &engine, o);
@@ -362,7 +369,7 @@ int run(const fs::path& root, bool json, Args& a) {
         return 0;
     }
     if (!fs::exists(s.state / "config.json"))
-        throw Failure{CV_ERR_NOT_FOUND, "not a ChronoVault workspace (run 'cv init' in " + root.string() + ")"};
+        throw Failure{CV_ERR_NOT_FOUND, "not a ChronoVault workspace (run 'cv init' in " + utf8(root) + ")"};
     s.open("");
 
     if (cmd == "info") {
