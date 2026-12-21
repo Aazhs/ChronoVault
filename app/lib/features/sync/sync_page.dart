@@ -10,6 +10,7 @@ import '../../cloud/cloud_providers.dart';
 import '../../cloud/sync_engine.dart';
 import '../../l10n/app_localizations.dart';
 import '../common/core_ui.dart';
+import 'workspace_key_card.dart';
 
 /// Route `/sync` (CV-10): account, workspace linking and membership, device
 /// sync status with retry, delta stats (CV-16) and conflict notifications.
@@ -53,7 +54,8 @@ class SyncPage extends ConsumerWidget {
           if (linked == null)
             const _LinkCard()
           else ...[
-            _StatusCard(state: sync),
+            WorkspaceKeyCard(key: ValueKey((linked, user.id))),
+            if (sync.phase != SyncPhase.locked) _StatusCard(state: sync),
             if (sync.unreadConflicts.isNotEmpty) _ConflictCard(state: sync),
             if (sync.lastReport != null)
               _ReportCard(report: sync.lastReport!, state: sync),
@@ -69,7 +71,7 @@ class SyncPage extends ConsumerWidget {
       appBar: AppBar(
         title: Text(l10n.titleSync),
         actions: [
-          if (linked != null && user != null)
+          if (linked != null && user != null && sync.phase != SyncPhase.locked)
             IconButton(
               key: const Key('sync-now'),
               tooltip: 'Sync now',
@@ -111,6 +113,7 @@ class _LinkCard extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final root = ref.watch(workspaceRootProvider);
+    final l10n = AppLocalizations.of(context);
     return Card(
       margin: const EdgeInsets.all(12),
       child: Padding(
@@ -118,16 +121,11 @@ class _LinkCard extends ConsumerWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'Sync this workspace',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
+            Text(l10n.keySetup, style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 8),
-            const Text(
-              'Uploads this folder’s history and file contents so your other '
-              'devices and invited members can open it. You can keep working '
-              'offline; changes sync when you are back.',
-            ),
+            Text(l10n.keySetupBody),
+            const SizedBox(height: 8),
+            Text(l10n.keyWarning),
             const SizedBox(height: 12),
             FilledButton.icon(
               key: const Key('link-workspace'),
@@ -137,7 +135,7 @@ class _LinkCard extends ConsumerWidget {
                   title: 'Name the cloud workspace',
                   label: 'Name',
                   initial: root == null ? 'My workspace' : p.basename(root),
-                  confirm: 'Start syncing',
+                  confirm: l10n.keyLink,
                   validate: (v) => v.isEmpty || v.length > 100
                       ? 'Use 1 to 100 characters'
                       : null,
@@ -148,7 +146,7 @@ class _LinkCard extends ConsumerWidget {
                   () => ref
                       .read(syncControllerProvider.notifier)
                       .linkCurrentWorkspace(name),
-                  success: 'Workspace linked. Syncing now.',
+                  success: l10n.keyLinked,
                 );
               },
               icon: const Icon(Icons.cloud_upload_outlined),
@@ -483,8 +481,8 @@ class _CloudWorkspacesCard extends ConsumerWidget {
     await ref.read(workspaceRootProvider.notifier).select(folder);
     ref.invalidate(linkedWorkspaceProvider);
     if (context.mounted) {
-      showMessage(context, 'Opening "${w.name}". Downloading its history…');
-      context.go(AppRoutes.workspace);
+      showMessage(context, AppLocalizations.of(context).keyLinked);
+      context.go(AppRoutes.sync);
     }
   }
 }

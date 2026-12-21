@@ -19,6 +19,7 @@ import 'package:chronovault/core/contracts/contracts.dart';
 import 'package:chronovault/core/ffi/ffi_core_service.dart';
 import 'package:chronovault/review/review_models.dart';
 import 'package:chronovault/review/review_provider.dart';
+import 'package:chronovault/security/workspace_key.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -50,6 +51,7 @@ void main() {
         await tmp.delete(recursive: true);
       });
 
+      late String recovery;
       Future<(FfiCoreService, SupabaseCloudRepository, SyncEngine, String)>
       device(String name, String email, {String? ws}) async {
         final core = FfiCoreService(libraryPath: lib);
@@ -78,7 +80,14 @@ void main() {
           name: 'live-test-$name',
           platform: 'macos',
         );
+        if (ws == null) {
+          recovery = (await WorkspaceKey.generate(info.workspaceId))
+              .exportRecovery();
+        }
         final engine = SyncEngine(
+          cipher: AeadWorkspaceCipher(
+            await WorkspaceKey.recover(info.workspaceId, recovery),
+          ),
           core: core,
           cloud: repo,
           cursors: InMemoryCursorStore(),

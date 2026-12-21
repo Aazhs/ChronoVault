@@ -157,6 +157,35 @@ class NativeBindings {
     Pointer<Pointer<Utf8>>,
   )
   engineOpenWorkspace;
+  // These symbols were added compatibly within ABI v1.
+  bool get hasEncryptedOpen =>
+      library.providesSymbol('cv_engine_open_workspace_encrypted');
+  late final engineOpenEncrypted = library
+      .lookupFunction<
+        Int32 Function(
+          Pointer<Utf8>,
+          Pointer<Utf8>,
+          Pointer<Utf8>,
+          Pointer<Utf8>,
+          Pointer<Uint8>,
+          Uint32,
+          Pointer<Pointer<CvEngine>>,
+          Pointer<Pointer<Utf8>>,
+        ),
+        int Function(
+          Pointer<Utf8>,
+          Pointer<Utf8>,
+          Pointer<Utf8>,
+          Pointer<Utf8>,
+          Pointer<Uint8>,
+          int,
+          Pointer<Pointer<CvEngine>>,
+          Pointer<Pointer<Utf8>>,
+        )
+      >('cv_engine_open_workspace_encrypted');
+  late final blobInfo = _engineStrOut(library, 'cv_blob_info');
+  late final blobExport = _engineStrOut(library, 'cv_blob_export');
+  late final blobImport = _engineStrStrOut(library, 'cv_blob_import');
   final void Function(Pointer<CvEngine>) engineClose;
   final EngineOut workspaceInfo;
   final EngineOut undo;

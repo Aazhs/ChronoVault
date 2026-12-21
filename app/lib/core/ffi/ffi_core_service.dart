@@ -6,6 +6,7 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
+import 'package:path/path.dart' as p;
 
 import '../contracts/contracts.dart';
 import '../contracts/json_util.dart' show parseList, requireField;
@@ -23,7 +24,7 @@ import 'native_bindings.dart';
 /// (`cv_cancel_token_cancel` is thread-safe) and passed to the worker by
 /// address. Progress callbacks fire on the worker thread through an
 /// isolate-local [NativeCallable] and are forwarded as messages.
-class FfiCoreService implements CoreService {
+class FfiCoreService implements EncryptedWorkspaceCore {
   FfiCoreService({this.libraryPath});
 
   /// Explicit path to libchronovault (tests); null uses the default search.
@@ -38,6 +39,33 @@ class FfiCoreService implements CoreService {
   int _nextId = 0;
   int _revision = 0;
   bool _open = false;
+  bool _encrypted = false;
+
+  @override
+  bool get supportsEncryptedOpen => loadBindings().hasEncryptedOpen;
+  @override
+  bool get encryptedStore => _open && _encrypted;
+
+  @override
+  Future<({String workspaceId, bool encrypted})?> storedWorkspace(
+    String stateDir,
+  ) async {
+    final config = File(p.join(stateDir, 'config.json'));
+    if (!await config.exists()) return null;
+    try {
+      final data = jsonDecode(await config.readAsString()) as Json;
+      if (data['format'] != 1 && data['format'] != 2) {
+        throw const CoreException(CoreErrorCode.integrityFailure);
+      }
+      return (
+        workspaceId: data['workspace_id'] as String,
+        encrypted: data['format'] == 2,
+      );
+    } on Object {
+      throw const CoreException(CoreErrorCode.integrityFailure);
+    }
+  }
+
   String? _workspaceRoot;
   String? _stateDir;
   final Map<int, Completer<_Reply>> _pending = {};
@@ -186,12 +214,44 @@ class FfiCoreService implements CoreService {
     required String stateDir,
     required String deviceId,
     String? workspaceId,
-  }) async {
+  }) => _openWorkspace(workspaceRoot, stateDir, deviceId, workspaceId, null);
+
+  @override
+  Future<WorkspaceInfo> openEncrypted({
+    required String workspaceRoot,
+    required String stateDir,
+    required String deviceId,
+    required String workspaceId,
+    required Uint8List key,
+  }) {
+    if (!supportsEncryptedOpen) {
+      throw const CoreException(CoreErrorCode.unsupported);
+    }
+    if (key.length != 32) {
+      throw const CoreException(CoreErrorCode.invalidArgument);
+    }
+    return _openWorkspace(workspaceRoot, stateDir, deviceId, workspaceId, key);
+  }
+
+  Future<WorkspaceInfo> _openWorkspace(
+    String workspaceRoot,
+    String stateDir,
+    String deviceId,
+    String? workspaceId,
+    Uint8List? key,
+  ) async {
     if (_open) await close();
     final info = WorkspaceInfo.fromJson(
-      await _callJson('open', [workspaceRoot, stateDir, deviceId, workspaceId]),
+      await _callJson('open', [
+        workspaceRoot,
+        stateDir,
+        deviceId,
+        workspaceId,
+        key,
+      ]),
     );
     _open = true;
+    _encrypted = key != null;
     _workspaceRoot = info.workspaceRoot;
     _stateDir = info.stateDir;
     _emit('open');
@@ -345,6 +405,38 @@ class FfiCoreService implements CoreService {
 
   // ---- sync ------------------------------------------------------------------
 
+  Future<Json> _encryptedBlob(String method, List<Object?> args) async {
+    if (!encryptedStore) throw const CoreException(CoreErrorCode.cryptoError);
+    final result = await _callJson(method, args);
+    if (!(result['key_id'] as String).startsWith('cvb1:')) {
+      throw const CoreException(CoreErrorCode.cryptoError);
+    }
+    return result;
+  }
+
+  @override
+  Future<({String address, String keyId, bool present})> blobInfo(
+    String hash,
+  ) async {
+    final result = await _encryptedBlob('blob_info', [hash]);
+    return (
+      address: result['address'] as String,
+      keyId: result['key_id'] as String,
+      present: result['present'] as bool,
+    );
+  }
+
+  @override
+  Future<Uint8List> exportBlob(String hash) async {
+    final result = await _encryptedBlob('blob_export', [hash]);
+    return base64Decode(result['blob_base64'] as String);
+  }
+
+  @override
+  Future<void> importBlob(String hash, Uint8List ciphertext) async {
+    await _encryptedBlob('blob_import', [hash, base64Encode(ciphertext)]);
+  }
+
   @override
   Future<List<QueuedOperation>> syncPending() async {
     _requireOpen();
@@ -482,14 +574,36 @@ void _workerMain(List<Object?> init) {
           }
           final pe = arena<Pointer<CvEngine>>();
           final wsId = args[3] as String?;
-          status = b.engineOpenWorkspace(
-            str(args[0]),
-            str(args[1]),
-            str(args[2]),
-            (wsId == null || wsId.isEmpty) ? nullptr : str(wsId),
-            pe,
-            out,
-          );
+          final key = args[4] as Uint8List?;
+          if (key == null) {
+            status = b.engineOpenWorkspace(
+              str(args[0]),
+              str(args[1]),
+              str(args[2]),
+              (wsId == null || wsId.isEmpty) ? nullptr : str(wsId),
+              pe,
+              out,
+            );
+          } else {
+            final ptr = arena<Uint8>(key.length);
+            final native = ptr.asTypedList(key.length);
+            try {
+              native.setAll(0, key);
+              status = b.engineOpenEncrypted(
+                str(args[0]),
+                str(args[1]),
+                str(args[2]),
+                str(wsId),
+                ptr,
+                key.length,
+                pe,
+                out,
+              );
+            } finally {
+              native.fillRange(0, native.length, 0);
+              key.fillRange(0, key.length, 0);
+            }
+          }
           if (status == 0) engine = pe.value;
         case 'close':
           b.engineClose(engine);
@@ -539,6 +653,12 @@ void _workerMain(List<Object?> init) {
             nullptr,
             out,
           );
+        case 'blob_info':
+          status = b.blobInfo(engine, str(args[0]), out);
+        case 'blob_export':
+          status = b.blobExport(engine, str(args[0]), out);
+        case 'blob_import':
+          status = b.blobImport(engine, str(args[0]), str(args[1]), out);
         case 'sync_pending':
           status = b.syncPending(engine, out);
         case 'sync_ack':
@@ -559,7 +679,12 @@ void _workerMain(List<Object?> init) {
         id,
         'done',
         CoreErrorCode.internal.code,
-        jsonEncode(CoreException(CoreErrorCode.internal, '$e').toJson()),
+        jsonEncode(
+          CoreException(
+            CoreErrorCode.internal,
+            method == 'open' ? 'Workspace open failed' : '$e',
+          ).toJson(),
+        ),
       ]);
     } finally {
       progress?.close();

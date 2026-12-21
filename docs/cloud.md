@@ -1,4 +1,4 @@
-# Cloud sync, accounts and AI review (CV-10, CV-11, CV-13)
+# Cloud sync, accounts and AI review (CV-10, CV-11, CV-13, CV-15)
 
 How the Flutter app talks to the native core and to Supabase, and how to deploy and verify the cloud side.
 
@@ -30,7 +30,7 @@ flutter run --dart-define=CV_CORE=mock      # in-memory demo core instead of lib
 - **Library lookup** (`lib/core/ffi/native_bindings.dart`): an explicit path, `--dart-define=CV_LIB_PATH`, the `CHRONOVAULT_LIB` environment variable, next to the executable or in the macOS app bundle's `Frameworks/`, then the bare name for the OS loader (Android `jniLibs`, rpath).
 - **Threading:** every native call runs on one long-lived worker isolate, so the UI isolate never blocks. The engine pointer lives only there. Progress callbacks run on the worker thread through an isolate-local `NativeCallable` and are forwarded as messages. Cancel tokens are created and cancelled from the UI isolate (`cv_cancel_token_cancel` is thread-safe).
 - **Errors:** a non-zero `cv_status` becomes `CoreException` with the code parsed from the error JSON. `conflict` (checkout/undo/redo would overwrite unrecorded edits) has its own message in the UI.
-- **Workspace identity:** the app opens with `cv_engine_open_workspace`. A folder linked to a cloud workspace is opened with that workspace's id, so every device shares one root version.
+- **Workspace identity:** the app passes the linked workspace UUID to the native open call so every device shares one root version. A fresh cloud join uses `cv_engine_open_workspace_encrypted` after unlock when the library supports it. Existing stores retain their original mode.
 - **State directory:** `<app support>/chronovault/state-<sha256(root)[0:16]>`. It's keyed by a stable hash so the history is found again on the next launch.
 - **Text at a version** (`CoreService.readTextAt`, used by the time-travel scrubber) is built from `cv_compare(root, version)`, so it needs no new ABI.
 
@@ -55,20 +55,47 @@ CHRONOVAULT_LIB=$PWD/build/bin/libchronovault.dylib flutter run -d macos   # fro
 
 One sync round:
 
-1. **Push.** Upload the content of pending operations whose file still has that content. Blobs are content-addressed at `snapshots/<workspace>/<64 hex>`. Then call `push_operations`, then `cv_sync_ack` the operations the server stored (accepted or duplicate). Rejected operations stay queued and are shown on the Sync page.
-2. **Pull.** Call `pull_operations_by_seq` from the stored cursor, minus an overlap of 50, then `cv_sync_import`. Divergent chains become conflict branches in the core and are never overwritten.
+1. **Push.** Upload the content of pending operations whose file still has that content. Encrypted blobs are addressed at `snapshots/<workspace>/<64 hex HMAC>`. Then call `push_operations`, then `cv_sync_ack` the operations the server stored (accepted or duplicate). Rejected operations stay queued and are shown on the Sync page.
+2. **Pull.** Call `pull_operations_by_seq` from the stored cursor, minus an overlap of 50. Authenticate the operation envelopes, download and verify the required content, then call `cv_sync_import`. Divergent chains become conflict branches in the core and are never overwritten.
 3. **Materialize.** Imported operations that fast-forward the current branch update the working tree. A file is only written if it had no unrecorded local edits. Every downloaded blob is checked against its SHA-256, and files are written atomically. Anything skipped is listed as "needs attention".
 
 **Why `server_seq`** (migration `000009`): a pull cursor based on Lamport clocks can miss operations from a device that was offline, because its Lamport values can be lower than the cursor. `operations.server_seq` is assigned when a row is inserted. Causal order is kept because an operation is only pushed after its parents were pulled. The SQL test `09_sync_seq_members.sql` reproduces the miss with the old RPC.
 
-**When sync runs:** two seconds after a local change, on a Realtime insert from another device, when the network comes back, on "Sync now", and on retry with exponential backoff (5 s doubling up to 5 min). Turn off "Sync automatically" to sync only on demand.
+**When sync runs:** after an explicit unlock, two seconds after a local change, on a Realtime insert from another device, when the network comes back, on "Sync now", and on retry with exponential backoff (5 s doubling up to 5 min). Turn off "Sync automatically" to sync only on demand.
 
 **Membership:** owners invite existing accounts by email with `invite_member(ws, invitee_email, member_role)`. The Sync page lists members through `workspace_member_list(ws)`, which exposes co-members' emails for that workspace only. Viewers can pull but not push; the server rejects their pushes and the UI explains why.
 
-The native [blob transfer API](core/workspace.md#blob-transfer-through-abi-v1) supports encrypted uploads and downloads. The Flutter sync engine still uses the working tree and checks content against the hashes in history. This has two limits.
+Encrypted native stores use the [ABI v1 blob transfer API](core/workspace.md#blob-transfer-through-abi-v1). The sync engine checks `cv_blob_info` addresses against the unlocked key, uploads verified `cv_blob_export` ciphertext for referenced revisions and calls `cv_blob_import` before history import. Historical checkout works for transferred revisions.
 
-- Checking out an old *remote* version on another device still needs that content in the core's local store.
-- Blobs are stored in plaintext in a private, RLS-protected bucket until the app integrates encrypted open, key management and the blob calls.
+Local-first folders already have a plaintext state directory when linked. The core rejects in-place mode changes. These stores, older libraries and mock cores use the Dart CVB1 adapter to protect content in transit and in cloud storage. The adapter reads only current working-tree content matching history. Superseded content may be missing if a file changed before the first upload. Restoring an old remote version still needs that revision in the local core store.
+
+## Encrypted sync and recovery (CV-15)
+
+1. Choose **Sync → Start syncing** to link a folder. Only a new cloud workspace provisions a random 256-bit secret. The app verifies the secure-storage write before creating the cloud workspace. Each device stores its copy in `flutter_secure_storage` under a separate member and workspace slot. Keep local files and core state on trusted storage. Locking sync closes an encrypted native store. Its history is available again after unlocking. Working-tree files remain readable on disk.
+2. Choose **Unlock on this device** to read that slot for the session. Unlock relies on the platform's existing credential protection. Manual and background sync stay paused until unlock. **Lock sync**, sign-out, changing folders and unlinking clear the active session. An already submitted network request may finish.
+3. Choose **Show recovery key** and save the full code in a password manager. The code is a bearer secret. The app hides it after a minute or when backgrounded and never copies it automatically. **If the recovery key and every device copy are lost, ChronoVault cannot recover the encrypted data.**
+4. On a second device or invited member's account, open the cloud workspace and choose **Import recovery key**. Transfer the code through a trusted separate channel. Membership alone gives no decryption key. The code checks its workspace, key id, generation and creation time. Import needs a connection to verify existing history before saving. Empty workspaces have no history to verify. A different existing local key is never silently overwritten.
+
+### Cloud format and limits
+
+The `WorkspaceCipher` boundary accepts authenticated encryption adapters. The Dart implementation uses the `cryptography` package's XChaCha20-Poly1305 and matches the native CVB1 test vector. One file forms one envelope. Each encryption uses a fresh 24-byte nonce. The authenticated header contains the format, key id and nonce, followed by the 16-byte authentication tag and ciphertext. Operation envelopes use a separate key and authenticate the RPC routing fields as well.
+
+HKDF-SHA-512 with the lowercase workspace UUID as salt and `ChronoVault/blob/CVB1` as info derives 32 encryption bytes, 32 address-key bytes and a 16-byte public id. Object names are the first 32 bytes of HMAC-SHA-512 over the UTF-8 `sha256:<hex>` plaintext reference under the address key. Downloads must match the hash from authenticated history before import. The cloud sees equality within a workspace, sizes, membership, workspace names, operation kinds, identifiers, timing and version relationships. Opt-in AI review remains a separate disclosure of selected plaintext.
+
+The existing RPC path field carries a `cv1/` prefix and a base64url envelope containing paths and original hashes. Renames use a target placeholder. Hash columns carry keyed references in the RPC's hash format. Decryption restores the original CV-14 records before core import. Envelopes exceeding the RPC's 4096-character path limit fail with the operation still queued. Wrong keys, tampering and legacy plaintext fail closed. Existing plaintext workspaces need a separate migration from a trusted copy before encrypted sync. Do not mix old and new clients.
+
+### Rotation plan
+
+Generation 1 is active. Rotation is planned and has no destructive UI. On member removal or suspected compromise, revoke cloud access first. A future owner-authorized rotation should generate an independent key for the next generation, provision it securely to remaining members' devices and verify a new recovery backup. Publish the new active generation atomically and reject old-generation writes. Keep old keys for reading history while re-encrypting blobs at new keyed addresses and publishing a new authenticated index for immutable operations. Resume interrupted migrations from verified checkpoints. Retire old keys only after devices and recovery backups can restore the complete history. Rotation cannot revoke previously copied plaintext or keys.
+
+Run the native-backed Flutter suite from the repository root.
+
+```sh
+cmake -S . -B build && cmake --build build --target chronovault -j
+cd app
+flutter analyze
+flutter test
+```
 
 ## AI Version Review (CV-13)
 

@@ -7,6 +7,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../app/providers.dart';
 import '../core/contracts/contracts.dart';
+import '../core/core_service.dart';
+import '../security/workspace_key.dart';
+import 'encrypted_operations.dart';
 import 'cloud_models.dart';
 import 'cloud_repository.dart';
 import 'sync_engine.dart';
@@ -94,7 +97,98 @@ class SyncPrefsCursorStore implements SyncCursorStore {
       ref.read(preferencesProvider).setPullCursor(workspaceId, seq);
 }
 
-enum SyncPhase { disabled, signedOut, notLinked, idle, syncing, offline, error }
+/// Override this factory to use an ABI-backed implementation or a test cipher.
+final workspaceCipherFactoryProvider =
+    Provider<WorkspaceCipher Function(WorkspaceKey)>(
+      (ref) => AeadWorkspaceCipher.new,
+    );
+
+enum WorkspaceKeyPhase { setup, locked, needsRecovery, unlocked }
+
+/// Only the phase is exposed to listeners. Sessions expire on sign-out,
+/// workspace changes, unlinking, or an explicit lock.
+class WorkspaceKeyController extends Notifier<WorkspaceKeyPhase> {
+  WorkspaceKey? _key;
+  WorkspaceKeyStore? _store;
+  int _session = 0;
+
+  @override
+  WorkspaceKeyPhase build() {
+    final member = ref.watch(cloudUserProvider.select((u) => u.value?.id));
+    final workspace = ref.watch(linkedWorkspaceProvider);
+    ref.watch(workspaceRootProvider);
+    final storage = ref.watch(secureStoreProvider);
+    ref.onDispose(() {
+      _session++;
+      _key = null;
+    });
+    _store = member == null || workspace == null
+        ? null
+        : WorkspaceKeyStore(storage, member, workspace);
+    return _store == null ? WorkspaceKeyPhase.setup : WorkspaceKeyPhase.locked;
+  }
+
+  WorkspaceKey get unlockedKey =>
+      _key ?? (throw const CoreException(CoreErrorCode.cryptoError));
+  KeyMetadata get metadata => unlockedKey.metadata;
+  WorkspaceCipher get cipher =>
+      ref.read(workspaceCipherFactoryProvider)(unlockedKey);
+  String exportRecovery() => unlockedKey.exportRecovery();
+
+  void lock() {
+    _session++;
+    _key = null;
+    state = WorkspaceKeyPhase.locked;
+  }
+
+  Future<void> unlock() async {
+    final session = ++_session;
+    final key = await _store!.read();
+    if (_session != session) return;
+    _key = key;
+    state = key == null
+        ? WorkspaceKeyPhase.needsRecovery
+        : WorkspaceKeyPhase.unlocked;
+  }
+
+  Future<void> importRecovery(String code) async {
+    final session = ++_session;
+    final store = _store!;
+    final createCipher = ref.read(workspaceCipherFactoryProvider);
+    final key = await WorkspaceKey.recover(store.workspaceId, code);
+    // Verify the candidate against existing encrypted history before saving.
+    final repo = ref.read(cloudRepositoryProvider)!;
+    final first = await repo.pullOperations(
+      store.workspaceId,
+      sinceSeq: 0,
+      limit: 1,
+    );
+    if (first.operations.isNotEmpty) {
+      await EncryptedOperations(createCipher(key)).open(first.operations.first);
+    }
+    if (_session != session) return;
+    final saved = await store.save(key);
+    if (_session != session) return;
+    _key = saved;
+    state = WorkspaceKeyPhase.unlocked;
+  }
+}
+
+final workspaceKeyProvider =
+    NotifierProvider<WorkspaceKeyController, WorkspaceKeyPhase>(
+      WorkspaceKeyController.new,
+    );
+
+enum SyncPhase {
+  disabled,
+  signedOut,
+  notLinked,
+  locked,
+  idle,
+  syncing,
+  offline,
+  error,
+}
 
 class SyncState {
   const SyncState({
@@ -177,7 +271,8 @@ class SyncController extends Notifier<SyncState> {
   Timer? _retry;
   StreamSubscription<void>? _realtime;
   int _failures = 0;
-  bool _running = false;
+  CancelToken? _active;
+  bool _linking = false;
   bool _again = false;
   final Set<String> _registeredDevices = {};
 
@@ -186,9 +281,13 @@ class SyncController extends Notifier<SyncState> {
   @override
   SyncState build() {
     final repo = ref.watch(cloudRepositoryProvider);
-    final user = ref.watch(cloudUserProvider).value;
+    final user = ref.watch(cloudUserProvider.select((u) => u.value?.id));
     final ws = ref.watch(linkedWorkspaceProvider);
+    final keyPhase = ref.watch(workspaceKeyProvider);
     ref.onDispose(() {
+      _active?.cancel();
+      _active = null;
+      _again = false;
       _debounce?.cancel();
       _retry?.cancel();
       _realtime?.cancel();
@@ -196,6 +295,10 @@ class SyncController extends Notifier<SyncState> {
     if (repo == null) return const SyncState(phase: SyncPhase.disabled);
     if (user == null) return const SyncState(phase: SyncPhase.signedOut);
     if (ws == null) return const SyncState(phase: SyncPhase.notLinked);
+
+    if (keyPhase != WorkspaceKeyPhase.unlocked) {
+      return const SyncState(phase: SyncPhase.locked);
+    }
 
     // Local changes -> debounced sync.
     ref.listen(coreStateChangesProvider, (_, next) {
@@ -257,11 +360,18 @@ class SyncController extends Notifier<SyncState> {
     final root = ref.read(workspaceRootProvider);
     if (repo == null || ws == null || root == null) return;
     if (repo.currentUser == null) return;
-    if (_running) {
+    if (ref.read(workspaceKeyProvider) != WorkspaceKeyPhase.unlocked) return;
+    final keys = ref.read(workspaceKeyProvider.notifier);
+    final cipher = keys.cipher;
+    if (cipher.workspaceId != ws ||
+        repo.currentUser?.id != ref.read(cloudUserProvider).value?.id) {
+      return;
+    }
+    if (_active != null) {
       _again = true;
       return;
     }
-    _running = true;
+    final cancel = _active = CancelToken();
     _retry?.cancel();
     state = state.copyWith(
       phase: SyncPhase.syncing,
@@ -270,9 +380,10 @@ class SyncController extends Notifier<SyncState> {
     );
     try {
       final ready = await ref.read(coreSessionProvider.future);
-      if (!ready) return;
+      if (!ready || cancel.isCancelled) return;
       final core = ref.read(coreServiceProvider);
       final info = await core.workspaceInfo();
+      cancel.throwIfCancelled();
       if (info.workspaceId != ws) {
         throw const CoreException(
           CoreErrorCode.invalidState,
@@ -286,16 +397,20 @@ class SyncController extends Notifier<SyncState> {
           platform: devicePlatform(),
         );
       }
+      cancel.throwIfCancelled();
       final engine = SyncEngine(
+        cipher: cipher,
         core: core,
         cloud: repo,
         cursors: SyncPrefsCursorStore(ref),
         workspaceRoot: info.workspaceRoot,
         stateDir: info.stateDir,
       );
-      final report = await engine.syncOnce(ws);
+      final report = await engine.syncOnce(ws, cancel: cancel);
+      cancel.throwIfCancelled();
       _failures = 0;
       final pending = (await core.workspaceInfo()).pendingCount;
+      cancel.throwIfCancelled();
       final rejected = report.rejected.isNotEmpty;
       state = state.copyWith(
         phase: rejected ? SyncPhase.error : SyncPhase.idle,
@@ -315,6 +430,14 @@ class SyncController extends Notifier<SyncState> {
       );
       if (report.hasChanges) ref.invalidate(workspaceFilesProvider);
     } on Object catch (e) {
+      if (cancel.isCancelled) return;
+      if (e is CoreException && !e.code.retryable) {
+        state = state.copyWith(
+          phase: SyncPhase.error,
+          message: describeSyncError(e),
+        );
+        return;
+      }
       _failures++;
       final offline = e is CloudException && e.offline;
       final delay = Duration(
@@ -327,8 +450,8 @@ class SyncController extends Notifier<SyncState> {
       );
       _retry = Timer(delay, syncNow);
     } finally {
-      _running = false;
-      if (_again) {
+      if (identical(_active, cancel)) _active = null;
+      if (!cancel.isCancelled && _again) {
         _again = false;
         _schedule();
       }
@@ -338,15 +461,53 @@ class SyncController extends Notifier<SyncState> {
   /// Creates the cloud workspace for the open folder and links it.
   Future<void> linkCurrentWorkspace(String name) async {
     final repo = _repo;
-    if (repo == null) return;
-    await ref.read(coreSessionProvider.future);
-    final info = await ref.read(coreServiceProvider).workspaceInfo();
-    final existing = await repo.listWorkspaces();
-    if (!existing.any((w) => w.id == info.workspaceId)) {
-      await repo.createWorkspace(id: info.workspaceId, name: name);
+    final member = repo?.currentUser?.id;
+    final root = ref.read(workspaceRootProvider);
+    if (repo == null || member == null || root == null || _linking) return;
+    _linking = true;
+    try {
+      final ready = await ref.read(coreSessionProvider.future);
+      final core = ref.read(coreServiceProvider);
+      // An unlinked encrypted store can be linked again without opening it
+      // in plaintext or issuing a replacement key.
+      if (!ready && core is EncryptedWorkspaceCore) {
+        final stateDir = await ref.read(stateDirResolverProvider)(root);
+        final stored = await core.storedWorkspace(stateDir);
+        if (stored != null &&
+            stored.encrypted &&
+            (await repo.listWorkspaces()).any(
+              (w) => w.id == stored.workspaceId,
+            )) {
+          await ref
+              .read(linkedWorkspaceProvider.notifier)
+              .set(stored.workspaceId);
+          return;
+        }
+        throw const CoreException(CoreErrorCode.cryptoError);
+      }
+      final info = await core.workspaceInfo();
+      final existing = await repo.listWorkspaces();
+      if (!existing.any((w) => w.id == info.workspaceId)) {
+        // Only the creator provisions a key. Joining or re-linking a workspace
+        // must never generate a replacement for a missing key.
+        final store = WorkspaceKeyStore(
+          ref.read(secureStoreProvider),
+          member,
+          info.workspaceId,
+        );
+        await store.setup();
+        if (repo.currentUser?.id != member) return;
+        await repo.createWorkspace(id: info.workspaceId, name: name);
+      }
+      if (repo.currentUser?.id != member ||
+          ref.read(workspaceRootProvider) != root) {
+        return;
+      }
+      await ref.read(linkedWorkspaceProvider.notifier).set(info.workspaceId);
+      ref.invalidate(cloudWorkspacesProvider);
+    } finally {
+      _linking = false;
     }
-    await ref.read(linkedWorkspaceProvider.notifier).set(info.workspaceId);
-    ref.invalidate(cloudWorkspacesProvider);
   }
 
   Future<void> unlink() async {

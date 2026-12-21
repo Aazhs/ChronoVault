@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/routes.dart';
 import '../../cloud/cloud_providers.dart';
+import '../../l10n/app_localizations.dart';
 
 /// Compact sync indicator for app bars (CV-10): offline, syncing, pending
 /// count, conflicts or errors. Tapping opens the Sync page.
@@ -24,6 +25,11 @@ class SyncStatusChip extends ConsumerWidget {
       SyncPhase.notLinked => (
         Icons.cloud_upload_outlined,
         'This workspace is not synced yet',
+        null,
+      ),
+      SyncPhase.locked => (
+        Icons.lock_outline,
+        AppLocalizations.of(context).keyLocked,
         null,
       ),
       SyncPhase.syncing => (Icons.sync, 'Syncing…', scheme.primary),

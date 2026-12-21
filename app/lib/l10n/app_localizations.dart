@@ -294,6 +294,138 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Off by default. Review is advisory and never changes files.'**
   String get settingsAiConsentHint;
+
+  /// No description provided for @keySetup.
+  ///
+  /// In en, this message translates to:
+  /// **'Set up encrypted sync'**
+  String get keySetup;
+
+  /// No description provided for @keySetupBody.
+  ///
+  /// In en, this message translates to:
+  /// **'New workspaces get a unique key on this device. Existing workspaces need their original key. Sync stays paused until you unlock it.'**
+  String get keySetupBody;
+
+  /// No description provided for @keyWarning.
+  ///
+  /// In en, this message translates to:
+  /// **'Save your recovery key in a password manager. If you lose the key and all devices that hold it, we can’t recover your encrypted data. Anyone with this key and access to the workspace can read your files.'**
+  String get keyWarning;
+
+  /// No description provided for @keyLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Link workspace'**
+  String get keyLink;
+
+  /// No description provided for @keyLinked.
+  ///
+  /// In en, this message translates to:
+  /// **'Workspace linked. Unlock the key to start syncing.'**
+  String get keyLinked;
+
+  /// No description provided for @keyLocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Encrypted sync is locked'**
+  String get keyLocked;
+
+  /// No description provided for @keyLockedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock with the key stored on this device or import the recovery key from another device. Local files remain available.'**
+  String get keyLockedBody;
+
+  /// No description provided for @keyNeeded.
+  ///
+  /// In en, this message translates to:
+  /// **'This device needs the recovery key'**
+  String get keyNeeded;
+
+  /// No description provided for @keyUnlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Encrypted sync is unlocked'**
+  String get keyUnlocked;
+
+  /// No description provided for @keyDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Key {id} · Generation {generation}'**
+  String keyDetails(String id, int generation);
+
+  /// No description provided for @keyUnlock.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock on this device'**
+  String get keyUnlock;
+
+  /// No description provided for @keyLock.
+  ///
+  /// In en, this message translates to:
+  /// **'Lock sync'**
+  String get keyLock;
+
+  /// No description provided for @keyExport.
+  ///
+  /// In en, this message translates to:
+  /// **'Show recovery key'**
+  String get keyExport;
+
+  /// No description provided for @keyImport.
+  ///
+  /// In en, this message translates to:
+  /// **'Import recovery key'**
+  String get keyImport;
+
+  /// No description provided for @keyLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Recovery key'**
+  String get keyLabel;
+
+  /// No description provided for @keySave.
+  ///
+  /// In en, this message translates to:
+  /// **'Save and unlock'**
+  String get keySave;
+
+  /// No description provided for @keyHide.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide key'**
+  String get keyHide;
+
+  /// No description provided for @keyCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel'**
+  String get keyCancel;
+
+  /// No description provided for @keyInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t verify or save the key. Check the workspace, recovery key and connection.'**
+  String get keyInvalid;
+
+  /// No description provided for @keyUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t access secure storage. Unlock this device and try again.'**
+  String get keyUnavailable;
+
+  /// No description provided for @keyStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop syncing'**
+  String get keyStop;
+
+  /// No description provided for @keyStopPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlink this folder? Local history and the saved key stay on this device.'**
+  String get keyStopPrompt;
 }
 
 class _AppLocalizationsDelegate

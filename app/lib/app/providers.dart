@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../cloud/cloud_providers.dart';
 import '../core/contracts/contracts.dart';
 import 'crash_reporting.dart';
 import '../core/core_service.dart';
@@ -94,13 +95,42 @@ final coreSessionProvider = FutureProvider<bool>((ref) async {
   final service = ref.watch(coreServiceProvider);
   final deviceId = await ref.watch(deviceIdProvider.future);
   final stateDir = await ref.read(stateDirResolverProvider)(root);
-  await service.open(
-    workspaceRoot: root,
-    stateDir: stateDir,
-    deviceId: deviceId,
-    // A folder opened for an existing cloud workspace joins its history.
-    workspaceId: ref.read(preferencesProvider).linkedWorkspaceId(root),
-  );
+  if (!ref.mounted) return false;
+  final workspace = ref.read(preferencesProvider).linkedWorkspaceId(root);
+  // Never switch an existing state directory's mode in place. Fresh cloud
+  // joins wait for explicit key import/unlock before creating any history.
+  final stored = service is EncryptedWorkspaceCore
+      ? await service.storedWorkspace(stateDir)
+      : null;
+  if (!ref.mounted) return false;
+  if (service is EncryptedWorkspaceCore &&
+      (stored?.encrypted ??
+          (workspace != null && service.supportsEncryptedOpen))) {
+    final phase = ref.watch(workspaceKeyProvider);
+    if (phase != WorkspaceKeyPhase.unlocked) return false;
+    final key = ref.read(workspaceKeyProvider.notifier).unlockedKey;
+    if (key.workspaceId != workspace ||
+        (stored != null && stored.workspaceId != workspace)) {
+      throw const CoreException(CoreErrorCode.cryptoError);
+    }
+    await key.openEncrypted(
+      service,
+      workspaceRoot: root,
+      stateDir: stateDir,
+      deviceId: deviceId,
+    );
+  } else {
+    await service.open(
+      workspaceRoot: root,
+      stateDir: stateDir,
+      deviceId: deviceId,
+      workspaceId: workspace,
+    );
+  }
+  if (!ref.mounted) {
+    await service.close();
+    return false;
+  }
   ref.onDispose(() => service.close());
   return true;
 });

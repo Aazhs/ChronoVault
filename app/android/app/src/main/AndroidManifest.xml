@@ -8,6 +8,7 @@
       own documents directory. See docs/app.md, "Android storage".
     -->
     <application
+        android:allowBackup="false"
         android:label="chronovault"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">

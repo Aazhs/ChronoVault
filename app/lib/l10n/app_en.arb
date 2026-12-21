@@ -33,5 +33,37 @@
   "settingsThemeLight": "Light",
   "settingsThemeDark": "Dark",
   "settingsAiConsent": "Allow AI version review",
-  "settingsAiConsentHint": "Off by default. Review is advisory and never changes files."
+  "settingsAiConsentHint": "Off by default. Review is advisory and never changes files.",
+  "keySetup": "Set up encrypted sync",
+  "keySetupBody": "New workspaces get a unique key on this device. Existing workspaces need their original key. Sync stays paused until you unlock it.",
+  "keyWarning": "Save your recovery key in a password manager. If you lose the key and all devices that hold it, we can’t recover your encrypted data. Anyone with this key and access to the workspace can read your files.",
+  "keyLink": "Link workspace",
+  "keyLinked": "Workspace linked. Unlock the key to start syncing.",
+  "keyLocked": "Encrypted sync is locked",
+  "keyLockedBody": "Unlock with the key stored on this device or import the recovery key from another device. Local files remain available.",
+  "keyNeeded": "This device needs the recovery key",
+  "keyUnlocked": "Encrypted sync is unlocked",
+  "keyDetails": "Key {id} · Generation {generation}",
+  "@keyDetails": {
+    "placeholders": {
+      "id": {
+        "type": "String"
+      },
+      "generation": {
+        "type": "int"
+      }
+    }
+  },
+  "keyUnlock": "Unlock on this device",
+  "keyLock": "Lock sync",
+  "keyExport": "Show recovery key",
+  "keyImport": "Import recovery key",
+  "keyLabel": "Recovery key",
+  "keySave": "Save and unlock",
+  "keyHide": "Hide key",
+  "keyCancel": "Cancel",
+  "keyInvalid": "Couldn’t verify or save the key. Check the workspace, recovery key and connection.",
+  "keyUnavailable": "Couldn’t access secure storage. Unlock this device and try again.",
+  "keyStop": "Stop syncing",
+  "keyStopPrompt": "Unlink this folder? Local history and the saved key stay on this device."
 }

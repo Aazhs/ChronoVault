@@ -3,18 +3,42 @@
 @TestOn('vm')
 library;
 
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:chronovault/app/providers.dart';
 import 'package:chronovault/cloud/cloud_models.dart';
+import 'package:chronovault/cloud/cloud_providers.dart';
 import 'package:chronovault/cloud/fake_cloud_repository.dart';
 import 'package:chronovault/cloud/sync_engine.dart';
 import 'package:chronovault/core/contracts/contracts.dart';
 import 'package:chronovault/core/ffi/ffi_core_service.dart';
+import 'package:chronovault/core/prefs/app_preferences.dart';
+import 'package:chronovault/security/workspace_key.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
 import '../core/ffi_core_service_test.dart' show findLibrary;
+
+/// Fault injection at the adapter boundary, without a native encryption ABI.
+class _FailingCipher implements WorkspaceCipher {
+  _FailingCipher(this.delegate);
+  final WorkspaceCipher delegate;
+
+  @override
+  String get workspaceId => delegate.workspaceId;
+  @override
+  String address(String hash) => delegate.address(hash);
+  @override
+  Future<Uint8List> open(Uint8List ciphertext, [String? context]) =>
+      delegate.open(ciphertext, context);
+  @override
+  Future<Uint8List> seal(Uint8List bytes, [String? context]) =>
+      throw const CoreException(CoreErrorCode.cryptoError);
+}
 
 class _Device {
   _Device(this.core, this.root, this.engine, this.cloud);
@@ -32,6 +56,7 @@ void main() {
   final skip = lib == null ? 'libchronovault not built' : null;
   late Directory tmp;
   late FakeCloudServer server;
+  late String recovery;
   final cores = <FfiCoreService>[];
 
   setUp(() async {
@@ -50,6 +75,7 @@ void main() {
     String name, {
     required String email,
     String? workspaceId,
+    WorkspaceKey? nativeKey,
   }) async {
     final core = FfiCoreService(libraryPath: lib);
     cores.add(core);
@@ -58,12 +84,19 @@ void main() {
     Directory(root).createSync(recursive: true);
     Directory(state).createSync(recursive: true);
     final deviceId = const Uuid().v4();
-    await core.open(
-      workspaceRoot: root,
-      stateDir: state,
-      deviceId: deviceId,
-      workspaceId: workspaceId,
-    );
+    final info = nativeKey == null
+        ? await core.open(
+            workspaceRoot: root,
+            stateDir: state,
+            deviceId: deviceId,
+            workspaceId: workspaceId,
+          )
+        : await nativeKey.openEncrypted(
+            core,
+            workspaceRoot: root,
+            stateDir: state,
+            deviceId: deviceId,
+          );
     final cloud = FakeCloudRepository(server);
     if (!server.passwords.containsKey(email)) {
       await cloud.signUp(email: email, password: 'password1');
@@ -75,7 +108,16 @@ void main() {
       name: name,
       platform: 'macos',
     );
+    if (nativeKey != null) {
+      recovery = nativeKey.exportRecovery();
+    } else if (workspaceId == null) {
+      recovery = (await WorkspaceKey.generate(info.workspaceId))
+          .exportRecovery();
+    }
     final engine = SyncEngine(
+      cipher: AeadWorkspaceCipher(
+        await WorkspaceKey.recover(info.workspaceId, recovery),
+      ),
       core: core,
       cloud: cloud,
       cursors: InMemoryCursorStore(),
@@ -84,6 +126,211 @@ void main() {
     );
     return _Device(core, root, engine, cloud);
   }
+
+  final cryptoError = throwsA(
+    isA<CoreException>().having(
+      (e) => e.code,
+      'code',
+      CoreErrorCode.cryptoError,
+    ),
+  );
+
+  test(
+    'encrypted open transfers historical CVB1 blobs through the real ABI',
+    () async {
+      final ws = const Uuid().v4();
+      final key = await WorkspaceKey.generate(ws);
+      final a = await device(
+        'native-a',
+        email: 'owner@example.test',
+        nativeKey: key,
+      );
+      await a.cloud.createWorkspace(id: ws, name: 'W');
+      final first = await a.core.execute(
+        OperationRequest.create('x.txt', 'original'),
+      );
+      await a.core.execute(OperationRequest.edit('x.txt', 'replacement'));
+      expect((await a.engine.syncOnce(ws)).blobsUploaded, 2);
+      final hash = first.operation.afterHash!;
+      final info = await a.core.blobInfo(hash);
+      expect(info.keyId, key.metadata.id);
+      expect(info.address, a.engine.cipher.address(hash));
+      final object = server.blobs['$ws/${info.address}']!;
+      expect(utf8.decode(await a.engine.cipher.open(object)), 'original');
+      final b = await device(
+        'native-b',
+        email: 'owner@example.test',
+        nativeKey: key,
+      );
+      object.last ^= 1;
+      await expectLater(b.engine.syncOnce(ws), cryptoError);
+      expect((await b.core.blobInfo(hash)).present, isFalse);
+      expect(b.engine.cursors.pullCursor(ws), 0);
+      object.last ^= 1;
+      await b.engine.syncOnce(ws);
+      expect(b.read('x.txt'), 'replacement');
+      await b.core.checkout(first.operation.versionId);
+      expect(b.read('x.txt'), 'original');
+      final saved = await b.core.workspaceInfo();
+      await b.core.close();
+      final wrong = await WorkspaceKey.generate(ws);
+      await expectLater(
+        wrong.openEncrypted(
+          b.core,
+          workspaceRoot: b.root,
+          stateDir: saved.stateDir,
+          deviceId: saved.deviceId,
+        ),
+        cryptoError,
+      );
+      expect(b.core.isOpen, isFalse);
+      await key.openEncrypted(
+        b.core,
+        workspaceRoot: b.root,
+        stateDir: saved.stateDir,
+        deviceId: saved.deviceId,
+      );
+      expect(b.core.encryptedStore, isTrue);
+    },
+    skip: skip,
+  );
+
+  test('a linked native device waits for recovery, opens encrypted and closes on lock', () async {
+    final a = await device('app-a', email: 'owner@example.test');
+    final ws = (await a.core.workspaceInfo()).workspaceId;
+    await a.cloud.createWorkspace(id: ws, name: 'W');
+    await a.core.execute(OperationRequest.create('x.txt', 'from the adapter'));
+    await a.engine.syncOnce(ws);
+    final root = Directory(p.join(tmp.path, 'app-b'))..createSync();
+    final state = p.join(tmp.path, 'app-b-state');
+    final b = FfiCoreService(libraryPath: lib);
+    cores.add(b);
+    final prefs = InMemoryAppPreferences(lastWorkspace: root.path);
+    await prefs.setAutoSync(false);
+    await prefs.setLinkedWorkspaceId(root.path, ws);
+    final container = ProviderContainer(
+      overrides: [
+        preferencesProvider.overrideWithValue(prefs),
+        coreServiceProvider.overrideWithValue(b),
+        stateDirResolverProvider.overrideWithValue((_) async => state),
+        cloudRepositoryProvider.overrideWithValue(a.cloud),
+        onlineProvider.overrideWith((_) => Stream.value(true)),
+      ],
+    );
+    addTearDown(container.dispose);
+    container.listen(cloudUserProvider, (_, _) {});
+    container.listen(coreSessionProvider, (_, _) {});
+    await container
+        .read(cloudUserProvider.future)
+        .timeout(const Duration(seconds: 5));
+    expect(await container.read(coreSessionProvider.future), isFalse);
+    expect(await b.storedWorkspace(state), isNull);
+    final keys = container.read(workspaceKeyProvider.notifier);
+    final wrong = await WorkspaceKey.generate(ws);
+    await expectLater(keys.importRecovery(wrong.exportRecovery()), cryptoError);
+    await keys.importRecovery(recovery);
+    expect(await container.read(coreSessionProvider.future), isTrue);
+    expect(b.encryptedStore, isTrue);
+    expect((await b.storedWorkspace(state))!.encrypted, isTrue);
+    await container.read(syncControllerProvider.notifier).syncNow();
+    expect(
+      File(p.join(root.path, 'x.txt')).readAsStringSync(),
+      'from the adapter',
+    );
+    keys.lock();
+    expect(await container.read(coreSessionProvider.future), isFalse);
+    expect(b.isOpen, isFalse);
+    await keys.unlock();
+    expect(await container.read(coreSessionProvider.future), isTrue);
+    expect(b.encryptedStore, isTrue);
+    await b.close();
+  }, skip: skip);
+
+  test(
+    'fake storage, RPCs and realtime carry encrypted content and keyed names',
+    () async {
+      final a = await device('a', email: 'alice@example.test');
+      final ws = (await a.core.workspaceInfo()).workspaceId;
+      await a.cloud.createWorkspace(id: ws, name: 'W');
+      const text = 'private file contents';
+      final hash = sha256Of(utf8.encode(text));
+      final address = a.engine.cipher.address(hash);
+      final change = a.cloud.remoteChanges(ws).first;
+      await a.core.execute(OperationRequest.create('private.txt', text));
+      await a.core.execute(OperationRequest.create('duplicate.txt', text));
+      final report = await a.engine.syncOnce(ws);
+      await change.timeout(const Duration(seconds: 2));
+      expect(report.blobsUploaded, 1);
+      expect(server.blobs.keys.single, '$ws/$address');
+      expect(report.bytesUploaded, server.blobs.values.single.length);
+      final payload = latin1.decode(server.blobs.values.single);
+      final wire = jsonEncode(
+        server.operations.map((o) => o.$2.toJson()).toList(),
+      );
+      for (final secret in [
+        text,
+        'private.txt',
+        'duplicate.txt',
+        hash.substring(7),
+        recovery,
+      ]) {
+        expect(payload, isNot(contains(secret)));
+        expect(wire, isNot(contains(secret)));
+      }
+      expect(server.operations.first.$2.afterHash, 'sha256:$address');
+    },
+    skip: skip,
+  );
+
+  test('tamper fails before history import and a repaired download retries cleanly', () async {
+    final a = await device('a', email: 'alice@example.test');
+    final ws = (await a.core.workspaceInfo()).workspaceId;
+    await a.cloud.createWorkspace(id: ws, name: 'W');
+    await a.core.execute(OperationRequest.create('x.txt', 'verified'));
+    await a.engine.syncOnce(ws);
+    final b = await device('b', email: 'alice@example.test', workspaceId: ws);
+    final blob = server.blobs.values.single;
+    blob.last ^= 1;
+    await expectLater(b.engine.syncOnce(ws), cryptoError);
+    expect(b.engine.cursors.pullCursor(ws), 0);
+    expect((await b.core.history()).versions, hasLength(1));
+    expect(b.exists('x.txt'), isFalse);
+    blob.last ^= 1;
+    expect((await b.engine.syncOnce(ws)).imported, 1);
+    expect(b.read('x.txt'), 'verified');
+  }, skip: skip);
+
+  test(
+    'failed cipher and wrong key never send or acknowledge queued edits',
+    () async {
+      final a = await device('a', email: 'alice@example.test');
+      final ws = (await a.core.workspaceInfo()).workspaceId;
+      await a.cloud.createWorkspace(id: ws, name: 'W');
+      SyncEngine withCipher(WorkspaceCipher cipher) => SyncEngine(
+        core: a.core,
+        cloud: a.cloud,
+        cursors: a.engine.cursors,
+        workspaceRoot: a.root,
+        cipher: cipher,
+      );
+      await a.core.execute(OperationRequest.create('x.txt', 'v1'));
+      await expectLater(
+        withCipher(_FailingCipher(a.engine.cipher)).syncOnce(ws),
+        cryptoError,
+      );
+      expect(server.blobs, isEmpty);
+      expect(server.operations, isEmpty);
+      expect(await a.core.syncPending(), hasLength(1));
+      await a.engine.syncOnce(ws);
+      await a.core.execute(OperationRequest.edit('x.txt', 'v2'));
+      final wrong = AeadWorkspaceCipher(await WorkspaceKey.generate(ws));
+      await expectLater(withCipher(wrong).syncOnce(ws), cryptoError);
+      expect(server.blobs, hasLength(1));
+      expect(server.operations, hasLength(1));
+      expect(await a.core.syncPending(), hasLength(1));
+    },
+    skip: skip,
+  );
 
   test('history and file content flow between two devices', () async {
     final a = await device('a', email: 'alice@example.test');
@@ -150,6 +397,50 @@ void main() {
         h.branches.where((x) => x.origin == BranchOrigin.conflict),
         hasLength(1),
       );
+    },
+    skip: skip,
+  );
+
+  test(
+    'a fresh device verifies the first branch when two edits share a path',
+    () async {
+      final a = await device('a', email: 'alice@example.test');
+      final ws = (await a.core.workspaceInfo()).workspaceId;
+      await a.cloud.createWorkspace(id: ws, name: 'W');
+      await a.core.execute(OperationRequest.create('x.txt', 'base'));
+      await a.engine.syncOnce(ws);
+      final b = await device('b', email: 'alice@example.test', workspaceId: ws);
+      await b.engine.syncOnce(ws);
+      await a.core.execute(OperationRequest.edit('x.txt', 'first'));
+      await b.core.execute(OperationRequest.edit('x.txt', 'second'));
+      await a.engine.syncOnce(ws);
+      await b.engine.syncOnce(ws);
+      final c = await device('c', email: 'alice@example.test', workspaceId: ws);
+      final report = await c.engine.syncOnce(ws);
+      expect(report.conflictBranches, hasLength(1));
+      expect(report.needsAttention, isEmpty);
+      expect(c.read('x.txt'), 'first');
+    },
+    skip: skip,
+  );
+
+  test(
+    'rename followed by edit verifies the new content before moving files',
+    () async {
+      final a = await device('a', email: 'alice@example.test');
+      final ws = (await a.core.workspaceInfo()).workspaceId;
+      await a.cloud.createWorkspace(id: ws, name: 'W');
+      await a.core.execute(OperationRequest.create('old.txt', 'v1'));
+      await a.engine.syncOnce(ws);
+      final b = await device('b', email: 'alice@example.test', workspaceId: ws);
+      await b.engine.syncOnce(ws);
+      await a.core.execute(OperationRequest.rename('old.txt', 'new.txt'));
+      await a.core.execute(OperationRequest.edit('new.txt', 'v2'));
+      await a.engine.syncOnce(ws);
+      final report = await b.engine.syncOnce(ws);
+      expect(report.needsAttention, isEmpty);
+      expect(b.exists('old.txt'), isFalse);
+      expect(b.read('new.txt'), 'v2');
     },
     skip: skip,
   );

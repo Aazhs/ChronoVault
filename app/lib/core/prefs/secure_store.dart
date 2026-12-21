@@ -10,7 +10,7 @@ class SecureKeys {
 }
 
 /// Key/value store backed by platform secure storage (Keychain, Keystore,
-/// Windows Credential Locker). Use for device id and tokens only.
+/// Windows Credential Locker). Holds device id, tokens and workspace keys.
 abstract class SecureStore {
   Future<String?> read(String key);
   Future<void> write(String key, String value);
@@ -18,7 +18,16 @@ abstract class SecureStore {
 }
 
 class FlutterSecureStore implements SecureStore {
-  const FlutterSecureStore([this._storage = const FlutterSecureStorage()]);
+  const FlutterSecureStore([
+    this._storage = const FlutterSecureStorage(
+      aOptions: AndroidOptions(resetOnError: false),
+      iOptions: IOSOptions(
+        accessibility: KeychainAccessibility.unlocked_this_device,
+      ),
+      // No shared access group or provisioning profile is required.
+      mOptions: MacOsOptions(usesDataProtectionKeychain: false),
+    ),
+  ]);
 
   final FlutterSecureStorage _storage;
 

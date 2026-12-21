@@ -117,4 +117,78 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get settingsAiConsentHint =>
       'Off by default. Review is advisory and never changes files.';
+
+  @override
+  String get keySetup => 'Set up encrypted sync';
+
+  @override
+  String get keySetupBody =>
+      'New workspaces get a unique key on this device. Existing workspaces need their original key. Sync stays paused until you unlock it.';
+
+  @override
+  String get keyWarning =>
+      'Save your recovery key in a password manager. If you lose the key and all devices that hold it, we can’t recover your encrypted data. Anyone with this key and access to the workspace can read your files.';
+
+  @override
+  String get keyLink => 'Link workspace';
+
+  @override
+  String get keyLinked => 'Workspace linked. Unlock the key to start syncing.';
+
+  @override
+  String get keyLocked => 'Encrypted sync is locked';
+
+  @override
+  String get keyLockedBody =>
+      'Unlock with the key stored on this device or import the recovery key from another device. Local files remain available.';
+
+  @override
+  String get keyNeeded => 'This device needs the recovery key';
+
+  @override
+  String get keyUnlocked => 'Encrypted sync is unlocked';
+
+  @override
+  String keyDetails(String id, int generation) {
+    return 'Key $id · Generation $generation';
+  }
+
+  @override
+  String get keyUnlock => 'Unlock on this device';
+
+  @override
+  String get keyLock => 'Lock sync';
+
+  @override
+  String get keyExport => 'Show recovery key';
+
+  @override
+  String get keyImport => 'Import recovery key';
+
+  @override
+  String get keyLabel => 'Recovery key';
+
+  @override
+  String get keySave => 'Save and unlock';
+
+  @override
+  String get keyHide => 'Hide key';
+
+  @override
+  String get keyCancel => 'Cancel';
+
+  @override
+  String get keyInvalid =>
+      'Couldn’t verify or save the key. Check the workspace, recovery key and connection.';
+
+  @override
+  String get keyUnavailable =>
+      'Couldn’t access secure storage. Unlock this device and try again.';
+
+  @override
+  String get keyStop => 'Stop syncing';
+
+  @override
+  String get keyStopPrompt =>
+      'Unlink this folder? Local history and the saved key stay on this device.';
 }

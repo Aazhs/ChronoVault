@@ -236,32 +236,28 @@ class SupabaseCloudRepository implements CloudRepository {
   String _path(String ws, String hash) => '$ws/${blobKey(hash)}';
 
   @override
-  Future<bool> hasBlob(String workspaceId, String contentHash) =>
-      _guard(() async {
-        final list = await client.storage
-            .from(_bucket)
-            .list(
-              path: workspaceId,
-              searchOptions: SearchOptions(
-                search: blobKey(contentHash),
-                limit: 1,
-              ),
-            );
-        return list.any((f) => f.name == blobKey(contentHash));
-      });
+  Future<bool> hasBlob(String workspaceId, String address) => _guard(() async {
+    final list = await client.storage
+        .from(_bucket)
+        .list(
+          path: workspaceId,
+          searchOptions: SearchOptions(search: blobKey(address), limit: 1),
+        );
+    return list.any((f) => f.name == blobKey(address));
+  });
 
   @override
   Future<void> uploadBlob(
     String workspaceId,
-    String contentHash,
-    Uint8List bytes,
+    String address,
+    Uint8List ciphertext,
   ) => _guard(() async {
     try {
       await client.storage
           .from(_bucket)
           .uploadBinary(
-            _path(workspaceId, contentHash),
-            bytes,
+            _path(workspaceId, address),
+            ciphertext,
             fileOptions: const FileOptions(
               upsert: false,
               contentType: 'application/octet-stream',
@@ -275,12 +271,12 @@ class SupabaseCloudRepository implements CloudRepository {
   });
 
   @override
-  Future<Uint8List?> downloadBlob(String workspaceId, String contentHash) =>
+  Future<Uint8List?> downloadBlob(String workspaceId, String address) =>
       _guard(() async {
         try {
           return await client.storage
               .from(_bucket)
-              .download(_path(workspaceId, contentHash));
+              .download(_path(workspaceId, address));
         } on StorageException catch (e) {
           if (e.statusCode == '404' || e.statusCode == '400') return null;
           rethrow;

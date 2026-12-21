@@ -157,3 +157,28 @@ abstract class CoreService {
   /// `unsupported` for binary or unavailable content.
   Future<String> readTextAt(String versionId, String path);
 }
+
+/// Optional ABI v1 capabilities. Older libraries and mock cores continue to
+/// use the app's CVB1 adapter. Only encrypted stores can transfer raw objects.
+abstract interface class EncryptedWorkspaceCore implements CoreService {
+  bool get supportsEncryptedOpen;
+  bool get encryptedStore;
+
+  /// Borrow [key] only until the returned future completes.
+  Future<WorkspaceInfo> openEncrypted({
+    required String workspaceRoot,
+    required String stateDir,
+    required String deviceId,
+    required String workspaceId,
+    required Uint8List key,
+  });
+
+  /// Read the existing configuration without opening or changing its mode.
+  Future<({String workspaceId, bool encrypted})?> storedWorkspace(
+    String stateDir,
+  );
+
+  Future<({String address, String keyId, bool present})> blobInfo(String hash);
+  Future<Uint8List> exportBlob(String hash);
+  Future<void> importBlob(String hash, Uint8List ciphertext);
+}

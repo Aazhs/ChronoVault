@@ -59,21 +59,25 @@ abstract class CloudRepository {
   /// to [workspaceId] (Supabase Realtime).
   Stream<void> remoteChanges(String workspaceId);
 
-  /// Content-addressed blob storage (`snapshots/<workspace>/<64 hex>`).
-  Future<bool> hasBlob(String workspaceId, String contentHash);
+  /// Ciphertext only, addressed by a workspace HMAC (64 lowercase hex).
+  Future<bool> hasBlob(String workspaceId, String address);
   Future<void> uploadBlob(
     String workspaceId,
-    String contentHash,
-    Uint8List bytes,
+    String address,
+    Uint8List ciphertext,
   );
 
   /// Null when the blob is not stored.
-  Future<Uint8List?> downloadBlob(String workspaceId, String contentHash);
+  Future<Uint8List?> downloadBlob(String workspaceId, String address);
 
   /// Calls the `review-version` Edge Function (CV-13). Returns its JSON.
   Future<Json> requestReview(Json request);
 }
 
-/// `sha256:<hex>` -> `<hex>` (storage keys avoid ':').
-String blobKey(String contentHash) =>
-    contentHash.startsWith('sha256:') ? contentHash.substring(7) : contentHash;
+/// Reject core plaintext hash references and invalid object paths.
+String blobKey(String address) {
+  if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(address)) {
+    throw const CoreException(CoreErrorCode.invalidArgument);
+  }
+  return address;
+}

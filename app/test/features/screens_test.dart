@@ -11,6 +11,7 @@ import 'package:chronovault/core/contracts/contracts.dart';
 import 'package:chronovault/core/factory/core_factory.dart';
 import 'package:chronovault/core/mock/mock_core_service.dart';
 import 'package:chronovault/core/prefs/app_preferences.dart';
+import 'package:chronovault/security/workspace_key.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -198,6 +199,93 @@ void main() {
     expect(find.text('Start syncing'), findsOneWidget);
     expect(find.text('user@example.com'), findsOneWidget);
   });
+
+  testWidgets('setup, unlock, export and lock gate manual sync', (
+    tester,
+  ) async {
+    final c = await tester.start(AppRoutes.sync);
+    await c.read(preferencesProvider).setAutoSync(false);
+    final repo = c.read(cloudRepositoryProvider)! as FakeCloudRepository;
+    await repo.signUp(email: 'owner@example.test', password: 'test-password');
+    await tester.pumpAndSettle();
+    expect(c.read(workspaceKeyProvider), WorkspaceKeyPhase.setup);
+    expect(find.textContaining('we can’t recover'), findsOneWidget);
+    await tester.tapAndSettle(find.text('Start syncing'));
+    await tester.tapAndSettle(find.text('Link workspace'));
+    expect(c.read(syncControllerProvider).phase, SyncPhase.locked);
+    expect(find.byKey(const Key('sync-now')), findsNothing);
+    await c.read(syncControllerProvider.notifier).syncNow();
+    expect(repo.server.deviceOwners, isEmpty);
+    await tester.tapAndSettle(find.text('Unlock on this device'));
+    expect(c.read(syncControllerProvider).phase, SyncPhase.idle);
+    expect(find.byKey(const Key('sync-now')), findsOneWidget);
+    expect(find.byKey(const Key('recovery-code')), findsNothing);
+    await tester.tapAndSettle(find.text('Show recovery key'));
+    final code = tester
+        .widget<SelectableText>(find.byKey(const Key('recovery-code')))
+        .data!;
+    expect(
+      (await WorkspaceKey.recover(
+        c.read(linkedWorkspaceProvider)!,
+        code,
+      )).metadata.generation,
+      1,
+    );
+    await tester.tapAndSettle(find.text('Lock sync'));
+    expect(find.byKey(const Key('recovery-code')), findsNothing);
+    expect(c.read(syncControllerProvider).phase, SyncPhase.locked);
+    expect(
+      c.read(workspaceKeyProvider.notifier).exportRecovery,
+      throwsA(isA<CoreException>()),
+    );
+    await tester.tapAndSettle(find.text('Unlock on this device'));
+    expect(c.read(workspaceKeyProvider.notifier).exportRecovery(), code);
+    await repo.signOut();
+    await tester.pumpAndSettle();
+    expect(c.read(syncControllerProvider).phase, SyncPhase.signedOut);
+    expect(
+      c.read(workspaceKeyProvider.notifier).exportRecovery,
+      throwsA(isA<CoreException>()),
+    );
+  });
+
+  testWidgets(
+    'joining a workspace requires import and rejects a mismatched key',
+    (tester) async {
+      final c = await tester.start(AppRoutes.sync);
+      await c.read(preferencesProvider).setAutoSync(false);
+      final repo = c.read(cloudRepositoryProvider)!;
+      await repo.signUp(
+        email: 'member@example.test',
+        password: 'test-password',
+      );
+      final ws =
+          (await c.read(coreServiceProvider).workspaceInfo()).workspaceId;
+      await repo.createWorkspace(id: ws, name: 'Existing');
+      await tester.pumpAndSettle();
+      await c
+          .read(syncControllerProvider.notifier)
+          .linkCurrentWorkspace('Existing');
+      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('Unlock on this device'));
+      expect(c.read(workspaceKeyProvider), WorkspaceKeyPhase.needsRecovery);
+      await tester.tapAndSettle(find.text('Import recovery key'));
+      final field = find.byKey(const Key('recovery-input'));
+      expect(tester.widget<TextField>(field).obscureText, isTrue);
+      await tester.enterText(
+        field,
+        (await WorkspaceKey.generate('different')).exportRecovery(),
+      );
+      await tester.tapAndSettle(find.text('Save and unlock'));
+      expect(c.read(syncControllerProvider).phase, SyncPhase.locked);
+      final code = (await WorkspaceKey.generate(ws)).exportRecovery();
+      await tester.enterText(field, code);
+      await tester.tapAndSettle(find.text('Save and unlock'));
+      expect(c.read(workspaceKeyProvider), WorkspaceKeyPhase.unlocked);
+      expect(c.read(workspaceKeyProvider.notifier).exportRecovery(), code);
+      expect(field, findsNothing);
+    },
+  );
 
   testWidgets('sign-in validates both email and password', (tester) async {
     await tester.start(AppRoutes.signIn);

@@ -246,33 +246,33 @@ class FakeCloudRepository implements CloudRepository {
       server._changes.stream.where((ws) => ws == workspaceId);
 
   @override
-  Future<bool> hasBlob(String workspaceId, String contentHash) async {
+  Future<bool> hasBlob(String workspaceId, String address) async {
     server._check();
-    return server.blobs.containsKey('$workspaceId/${blobKey(contentHash)}');
+    return server.blobs.containsKey('$workspaceId/${blobKey(address)}');
   }
 
   @override
   Future<void> uploadBlob(
     String workspaceId,
-    String contentHash,
-    Uint8List bytes,
+    String address,
+    Uint8List ciphertext,
   ) async {
     server._check();
     final role = server.role(workspaceId, _requireUser());
     if (role == null || role == 'viewer') {
-      throw const CloudException('Not allowed to upload');
+      throw const CloudException('Not allowed to upload', code: '403');
     }
-    server.blobs['$workspaceId/${blobKey(contentHash)}'] = bytes;
+    server.blobs.putIfAbsent(
+      '$workspaceId/${blobKey(address)}',
+      () => Uint8List.fromList(ciphertext),
+    );
   }
 
   @override
-  Future<Uint8List?> downloadBlob(
-    String workspaceId,
-    String contentHash,
-  ) async {
+  Future<Uint8List?> downloadBlob(String workspaceId, String address) async {
     server._check();
     if (server.role(workspaceId, _requireUser()) == null) return null;
-    return server.blobs['$workspaceId/${blobKey(contentHash)}'];
+    return server.blobs['$workspaceId/${blobKey(address)}'];
   }
 
   @override
