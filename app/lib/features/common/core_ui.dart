@@ -358,44 +358,75 @@ Future<String?> promptText(
   String initial = '',
   String confirm = 'OK',
   String? Function(String value)? validate,
-}) {
-  final controller = TextEditingController(text: initial);
-  return showDialog<String>(
-    context: context,
-    builder: (context) {
-      String? error;
-      return StatefulBuilder(
-        builder: (context, setState) {
-          void submit() {
-            final v = controller.text.trim();
-            final e = validate?.call(v);
-            if (e != null) {
-              setState(() => error = e);
-              return;
-            }
-            Navigator.of(context).pop(v);
-          }
+}) => showDialog<String>(
+  context: context,
+  builder: (_) => _PromptDialog(
+    title: title,
+    label: label,
+    initial: initial,
+    confirm: confirm,
+    validate: validate,
+  ),
+);
 
-          return AlertDialog(
-            title: Text(title),
-            content: TextField(
-              controller: controller,
-              autofocus: true,
-              decoration: InputDecoration(labelText: label, errorText: error),
-              onSubmitted: (_) => submit(),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(context).pop(),
-                child: const Text('Cancel'),
-              ),
-              FilledButton(onPressed: submit, child: Text(confirm)),
-            ],
-          );
-        },
-      );
-    },
-  ).whenComplete(controller.dispose);
+/// Owns its controller, so it stays alive through the closing animation and
+/// is disposed only when the dialog unmounts.
+class _PromptDialog extends StatefulWidget {
+  const _PromptDialog({
+    required this.title,
+    required this.label,
+    required this.initial,
+    required this.confirm,
+    required this.validate,
+  });
+
+  final String title;
+  final String? label;
+  final String initial;
+  final String confirm;
+  final String? Function(String value)? validate;
+
+  @override
+  State<_PromptDialog> createState() => _PromptDialogState();
+}
+
+class _PromptDialogState extends State<_PromptDialog> {
+  late final _controller = TextEditingController(text: widget.initial);
+  String? _error;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final v = _controller.text.trim();
+    final e = widget.validate?.call(v);
+    if (e != null) {
+      setState(() => _error = e);
+      return;
+    }
+    Navigator.of(context).pop(v);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: TextField(
+      controller: _controller,
+      autofocus: true,
+      decoration: InputDecoration(labelText: widget.label, errorText: _error),
+      onSubmitted: (_) => _submit(),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(onPressed: _submit, child: Text(widget.confirm)),
+    ],
+  );
 }
 
 Future<bool> confirmAction(

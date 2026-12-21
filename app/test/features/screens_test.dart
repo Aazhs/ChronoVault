@@ -82,11 +82,6 @@ void main() {
         ),
         'today.md',
       );
-      final dialog = ModalRoute.of(tester.element(find.byType(AlertDialog)))!;
-      // promptText disposes its controller on pop while the closing dialog
-      // still reads it. Remove this workaround when the dialog owns its state.
-      // ignore: invalid_use_of_protected_member
-      dialog.controller!.reverseDuration = Duration.zero;
       await tester.tapAndSettle(find.text('Create'));
       expect(find.text('today.md'), findsOneWidget);
       c.read(routerProvider).pop();

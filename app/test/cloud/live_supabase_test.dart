@@ -35,112 +35,126 @@ void main() {
       ? 'libchronovault not built'
       : null;
 
-  test('two devices sync through real Supabase', () async {
-    final url = env['SUPABASE_URL']!;
-    final key = env['SUPABASE_ANON_KEY']!;
-    final password = env['CV_LIVE_PASSWORD']!;
-    final tmp = await Directory.systemTemp.createTemp('cv_live_');
-    final cores = <FfiCoreService>[];
-    addTearDown(() async {
-      for (final c in cores) {
-        await c.dispose();
+  test(
+    'two devices sync through real Supabase',
+    () async {
+      final url = env['SUPABASE_URL']!;
+      final key = env['SUPABASE_ANON_KEY']!;
+      final password = env['CV_LIVE_PASSWORD']!;
+      final tmp = await Directory.systemTemp.createTemp('cv_live_');
+      final cores = <FfiCoreService>[];
+      addTearDown(() async {
+        for (final c in cores) {
+          await c.dispose();
+        }
+        await tmp.delete(recursive: true);
+      });
+
+      Future<(FfiCoreService, SupabaseCloudRepository, SyncEngine, String)>
+      device(String name, String email, {String? ws}) async {
+        final core = FfiCoreService(libraryPath: lib);
+        cores.add(core);
+        final root = p.join(tmp.path, name, 'ws');
+        final state = p.join(tmp.path, name, 'state');
+        Directory(root).createSync(recursive: true);
+        Directory(state).createSync(recursive: true);
+        final info = await core.open(
+          workspaceRoot: root,
+          stateDir: state,
+          deviceId: const Uuid().v4(),
+          workspaceId: ws,
+        );
+        final client = SupabaseClient(
+          url,
+          key,
+          authOptions: const AuthClientOptions(
+            authFlowType: AuthFlowType.implicit,
+          ),
+        );
+        final repo = SupabaseCloudRepository(client);
+        await repo.signIn(email: email, password: password);
+        await repo.registerDevice(
+          deviceId: info.deviceId,
+          name: 'live-test-$name',
+          platform: 'macos',
+        );
+        final engine = SyncEngine(
+          core: core,
+          cloud: repo,
+          cursors: InMemoryCursorStore(),
+          workspaceRoot: root,
+          stateDir: state,
+        );
+        return (core, repo, engine, root);
       }
-      await tmp.delete(recursive: true);
-    });
 
-    Future<(FfiCoreService, SupabaseCloudRepository, SyncEngine, String)>
-    device(String name, String email, {String? ws}) async {
-      final core = FfiCoreService(libraryPath: lib);
-      cores.add(core);
-      final root = p.join(tmp.path, name, 'ws');
-      final state = p.join(tmp.path, name, 'state');
-      Directory(root).createSync(recursive: true);
-      Directory(state).createSync(recursive: true);
-      final info = await core.open(
-        workspaceRoot: root,
-        stateDir: state,
-        deviceId: const Uuid().v4(),
-        workspaceId: ws,
+      final (coreA, repoA, syncA, _) = await device(
+        'a',
+        env['CV_LIVE_EMAIL_A']!,
       );
-      final client = SupabaseClient(
-        url,
-        key,
-        authOptions: const AuthClientOptions(authFlowType: AuthFlowType.implicit),
+      final ws = (await coreA.workspaceInfo()).workspaceId;
+      await repoA.createWorkspace(id: ws, name: 'live test ${DateTime.now()}');
+      await coreA.execute(OperationRequest.create('notes/plan.md', '# Plan\n'));
+      await coreA.execute(
+        OperationRequest.edit('notes/plan.md', '# Plan\n- ship it\n'),
       );
-      final repo = SupabaseCloudRepository(client);
-      await repo.signIn(email: email, password: password);
-      await repo.registerDevice(
-        deviceId: info.deviceId,
-        name: 'live-test-$name',
-        platform: 'macos',
+      await coreA.execute(OperationRequest.create('todo.txt', 'one\n'));
+      await coreA.execute(OperationRequest.rename('todo.txt', 'tasks.txt'));
+      final ra = await syncA.syncOnce(ws);
+      expect(
+        ra.rejected,
+        isEmpty,
+        reason: '${ra.rejected.map((r) => r.message)}',
       );
-      final engine = SyncEngine(
-        core: core,
-        cloud: repo,
-        cursors: InMemoryCursorStore(),
-        workspaceRoot: root,
-        stateDir: state,
+      expect(ra.pushed, 4);
+      expect(ra.blobsUploaded, 2);
+
+      // Invite B as editor, B opens the workspace on a second device.
+      await repoA.inviteMember(ws, env['CV_LIVE_EMAIL_B']!, 'editor');
+      final members = await repoA.listMembers(ws);
+      expect(members.length, 2);
+      final (coreB, repoB, syncB, rootB) = await device(
+        'b',
+        env['CV_LIVE_EMAIL_B']!,
+        ws: ws,
       );
-      return (core, repo, engine, root);
-    }
+      expect((await repoB.listWorkspaces()).map((w) => w.id), contains(ws));
+      final rb = await syncB.syncOnce(ws);
+      expect(rb.imported, 4);
+      expect(
+        File(p.join(rootB, 'notes/plan.md')).readAsStringSync(),
+        '# Plan\n- ship it\n',
+      );
+      expect(File(p.join(rootB, 'tasks.txt')).readAsStringSync(), 'one\n');
+      expect((await coreB.verify()).ok, isTrue);
 
-    final (coreA, repoA, syncA, _) = await device('a', env['CV_LIVE_EMAIL_A']!);
-    final ws = (await coreA.workspaceInfo()).workspaceId;
-    await repoA.createWorkspace(id: ws, name: 'live test ${DateTime.now()}');
-    await coreA.execute(OperationRequest.create('notes/plan.md', '# Plan\n'));
-    await coreA.execute(
-      OperationRequest.edit('notes/plan.md', '# Plan\n- ship it\n'),
-    );
-    await coreA.execute(OperationRequest.create('todo.txt', 'one\n'));
-    await coreA.execute(OperationRequest.rename('todo.txt', 'tasks.txt'));
-    final ra = await syncA.syncOnce(ws);
-    expect(ra.rejected, isEmpty, reason: '${ra.rejected.map((r) => r.message)}');
-    expect(ra.pushed, 4);
-    expect(ra.blobsUploaded, 2);
+      // B edits; A receives it. Then a deliberate conflict becomes a branch.
+      await coreB.execute(OperationRequest.edit('tasks.txt', 'one\ntwo\n'));
+      expect((await syncB.syncOnce(ws)).pushed, 1);
+      expect((await syncA.syncOnce(ws)).imported, 1);
+      await coreA.execute(OperationRequest.edit('tasks.txt', 'A wins\n'));
+      await coreB.execute(OperationRequest.edit('tasks.txt', 'B wins\n'));
+      await syncA.syncOnce(ws);
+      final conflict = await syncB.syncOnce(ws);
+      expect(conflict.conflictBranches, hasLength(1));
+      expect(File(p.join(rootB, 'tasks.txt')).readAsStringSync(), 'B wins\n');
 
-    // Invite B as editor, B opens the workspace on a second device.
-    await repoA.inviteMember(ws, env['CV_LIVE_EMAIL_B']!, 'editor');
-    final members = await repoA.listMembers(ws);
-    expect(members.length, 2);
-    final (coreB, repoB, syncB, rootB) = await device(
-      'b',
-      env['CV_LIVE_EMAIL_B']!,
-      ws: ws,
-    );
-    expect((await repoB.listWorkspaces()).map((w) => w.id), contains(ws));
-    final rb = await syncB.syncOnce(ws);
-    expect(rb.imported, 4);
-    expect(
-      File(p.join(rootB, 'notes/plan.md')).readAsStringSync(),
-      '# Plan\n- ship it\n',
-    );
-    expect(File(p.join(rootB, 'tasks.txt')).readAsStringSync(), 'one\n');
-    expect((await coreB.verify()).ok, isTrue);
+      // AI review through the Edge Function (Gemini), advisory JSON only.
+      final h = await coreA.history();
+      final head = h.versionById(h.head)!;
+      final cmp = await coreA.compare(head.firstParentId!, head.id);
+      final request = ReviewRequest.fromComparison(cmp, workspaceId: ws);
+      final review = await CloudReviewProvider(repoA).review(request);
+      expect(review.summary, isNotEmpty);
+      expect(review.provider, 'google-gemini');
+      // Second call is served from the version_reviews cache.
+      final again = await CloudReviewProvider(repoA).review(request);
+      expect(again.cached, isTrue);
 
-    // B edits; A receives it. Then a deliberate conflict becomes a branch.
-    await coreB.execute(OperationRequest.edit('tasks.txt', 'one\ntwo\n'));
-    expect((await syncB.syncOnce(ws)).pushed, 1);
-    expect((await syncA.syncOnce(ws)).imported, 1);
-    await coreA.execute(OperationRequest.edit('tasks.txt', 'A wins\n'));
-    await coreB.execute(OperationRequest.edit('tasks.txt', 'B wins\n'));
-    await syncA.syncOnce(ws);
-    final conflict = await syncB.syncOnce(ws);
-    expect(conflict.conflictBranches, hasLength(1));
-    expect(File(p.join(rootB, 'tasks.txt')).readAsStringSync(), 'B wins\n');
-
-    // AI review through the Edge Function (Gemini), advisory JSON only.
-    final h = await coreA.history();
-    final head = h.versionById(h.head)!;
-    final cmp = await coreA.compare(head.firstParentId!, head.id);
-    final request = ReviewRequest.fromComparison(cmp, workspaceId: ws);
-    final review = await CloudReviewProvider(repoA).review(request);
-    expect(review.summary, isNotEmpty);
-    expect(review.provider, 'google-gemini');
-    // Second call is served from the version_reviews cache.
-    final again = await CloudReviewProvider(repoA).review(request);
-    expect(again.cached, isTrue);
-
-    await repoA.signOut();
-    await repoB.signOut();
-  }, skip: skip, timeout: const Timeout(Duration(minutes: 3)));
+      await repoA.signOut();
+      await repoB.signOut();
+    },
+    skip: skip,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
 }
