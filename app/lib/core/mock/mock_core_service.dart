@@ -98,6 +98,8 @@ class MockCoreService implements CoreService {
   bool _open = false;
   String _workspaceId = '';
   String _deviceId = '';
+  String _workspaceRoot = '';
+  String _stateDir = '';
   int _lamport = 0;
   int _revision = 0;
 
@@ -121,10 +123,11 @@ class MockCoreService implements CoreService {
   // ---- lifecycle -----------------------------------------------------------
 
   @override
-  Future<void> open({
+  Future<WorkspaceInfo> open({
     required String workspaceRoot,
     required String stateDir,
     required String deviceId,
+    String? workspaceId,
   }) async {
     if (workspaceRoot.isEmpty || deviceId.isEmpty) {
       throw const CoreException(
@@ -135,9 +138,40 @@ class MockCoreService implements CoreService {
     _reset();
     _open = true;
     _deviceId = deviceId;
-    _workspaceId = const Uuid().v5(Namespace.url.value, workspaceRoot);
+    _workspaceRoot = workspaceRoot;
+    _stateDir = stateDir;
+    _workspaceId = (workspaceId == null || workspaceId.isEmpty)
+        ? const Uuid().v5(Namespace.url.value, workspaceRoot)
+        : workspaceId;
     if (seedDemo) await _seed();
     _emit('open');
+    return workspaceInfo();
+  }
+
+  @override
+  Future<WorkspaceInfo> workspaceInfo() async {
+    _requireOpen();
+    return WorkspaceInfo(
+      workspaceId: _workspaceId,
+      deviceId: _deviceId,
+      workspaceRoot: _workspaceRoot,
+      stateDir: _stateDir,
+      rootVersionId: _versions.isEmpty ? '' : _versions.first.id,
+      head: _head,
+      currentBranch: _currentBranch,
+      versionCount: _versions.length,
+      pendingCount: _queue.where((q) => q.state != QueueState.acked).length,
+    );
+  }
+
+  @override
+  Future<VerifyResult> verify() async {
+    _requireOpen();
+    return VerifyResult(
+      ok: true,
+      versions: _versions.length,
+      operations: _operations.length,
+    );
   }
 
   @override
@@ -173,7 +207,7 @@ class MockCoreService implements CoreService {
     _events.add(CoreStateChanged(++_revision, reason));
   }
 
-  /// Releases the event stream. Call from tests/providers on dispose.
+  @override
   Future<void> dispose() async {
     _open = false;
     await _events.close();
@@ -523,10 +557,7 @@ class MockCoreService implements CoreService {
       createdAt: _clock(),
     );
     _branches.add(branch);
-    // Mock behaviour (like `git checkout -b`): switch to the new branch.
-    _currentBranch = branch.id;
-    _head = from;
-    _files = Map.of(_versionFiles[from]!);
+    // Like the native core: creating a branch does not switch to it.
     _emit('branch');
     return branch;
   }
@@ -628,17 +659,21 @@ class MockCoreService implements CoreService {
       cancel,
       onProgress,
     );
-    final effect = _Effect(
-      kind: OperationKind.restore,
-      path: path ?? '.',
-      restoreFromVersionId: versionId,
-      changes: changes,
-    );
-    final op = _commit(effect);
-    _undo.add(_StackEntry(op, effect));
+    // Like the native core: one operation per changed file.
+    late Operation last;
+    for (final c in changes) {
+      final effect = _Effect(
+        kind: c.after == null ? OperationKind.delete : OperationKind.restore,
+        path: c.path,
+        restoreFromVersionId: c.after == null ? null : versionId,
+        changes: [c],
+      );
+      last = _commit(effect);
+      _undo.add(_StackEntry(last, effect));
+    }
     _redo.clear();
     _emit('restore');
-    return op;
+    return last;
   }
 
   // ---- compare -------------------------------------------------------------
@@ -937,7 +972,8 @@ class MockCoreService implements CoreService {
     );
     await run(OperationRequest.create('src/hello.txt', 'hello\nworld\n'));
     final base = _head;
-    await createBranch('experiment');
+    final experiment = await createBranch('experiment');
+    _currentBranch = experiment.id;
     await run(
       OperationRequest.edit(
         'notes/todo.md',

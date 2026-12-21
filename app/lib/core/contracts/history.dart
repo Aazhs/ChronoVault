@@ -11,6 +11,8 @@ class Version with JsonEquatable {
     this.operationId,
     this.manifestId,
     this.label,
+    this.operationHash,
+    this.versionHash,
   });
 
   factory Version.fromJson(Json json) => Version(
@@ -24,6 +26,8 @@ class Version with JsonEquatable {
     label: optionalField<String>(json, 'label'),
     lamport: requireField<int>(json, 'lamport'),
     createdAt: parseTimestamp(json['created_at'], 'created_at'),
+    operationHash: optionalField<String>(json, 'operation_hash'),
+    versionHash: optionalField<String>(json, 'version_hash'),
   );
 
   final String id;
@@ -36,6 +40,10 @@ class Version with JsonEquatable {
   final String? label;
   final int lamport;
   final DateTime createdAt;
+
+  /// CV-14 tamper-evident hashes (optional; absent in the mock).
+  final String? operationHash;
+  final String? versionHash;
 
   String? get firstParentId => parentIds.isEmpty ? null : parentIds.first;
   bool get isRoot => parentIds.isEmpty;
@@ -50,6 +58,8 @@ class Version with JsonEquatable {
     'label': label,
     'lamport': lamport,
     'created_at': formatTimestamp(createdAt),
+    'operation_hash': operationHash,
+    'version_hash': versionHash,
   });
 }
 
@@ -158,4 +168,83 @@ class HistorySnapshot with JsonEquatable {
     'branches': branches.map((e) => e.toJson()).toList(),
     'versions': versions.map((e) => e.toJson()).toList(),
   };
+}
+
+/// Result of `cv_engine_open_workspace` / `cv_workspace_info`.
+class WorkspaceInfo with JsonEquatable {
+  const WorkspaceInfo({
+    required this.workspaceId,
+    required this.deviceId,
+    required this.workspaceRoot,
+    required this.stateDir,
+    required this.rootVersionId,
+    required this.head,
+    required this.currentBranch,
+    required this.versionCount,
+    required this.pendingCount,
+    this.abiVersion = 1,
+  });
+
+  factory WorkspaceInfo.fromJson(Json json) => WorkspaceInfo(
+    abiVersion: optionalField<int>(json, 'abi_version') ?? 1,
+    workspaceId: requireField<String>(json, 'workspace_id'),
+    deviceId: requireField<String>(json, 'device_id'),
+    workspaceRoot: requireField<String>(json, 'workspace_root'),
+    stateDir: requireField<String>(json, 'state_dir'),
+    rootVersionId: requireField<String>(json, 'root_version_id'),
+    head: requireField<String>(json, 'head'),
+    currentBranch: requireField<String>(json, 'current_branch'),
+    versionCount: requireField<int>(json, 'version_count'),
+    pendingCount: requireField<int>(json, 'pending_count'),
+  );
+
+  final int abiVersion;
+
+  /// Shared by every device of the workspace; equals the Supabase
+  /// `workspaces.id` once the workspace is linked to the cloud.
+  final String workspaceId;
+  final String deviceId;
+  final String workspaceRoot;
+  final String stateDir;
+  final String rootVersionId;
+  final String head;
+  final String currentBranch;
+  final int versionCount;
+  final int pendingCount;
+
+  @override
+  Json toJson() => {
+    'abi_version': abiVersion,
+    'workspace_id': workspaceId,
+    'device_id': deviceId,
+    'workspace_root': workspaceRoot,
+    'state_dir': stateDir,
+    'root_version_id': rootVersionId,
+    'head': head,
+    'current_branch': currentBranch,
+    'version_count': versionCount,
+    'pending_count': pendingCount,
+  };
+}
+
+/// Result of `cv_verify` (CV-14).
+class VerifyResult with JsonEquatable {
+  const VerifyResult({
+    required this.ok,
+    required this.versions,
+    required this.operations,
+  });
+
+  factory VerifyResult.fromJson(Json json) => VerifyResult(
+    ok: requireField<bool>(json, 'ok'),
+    versions: requireField<int>(json, 'versions'),
+    operations: requireField<int>(json, 'operations'),
+  );
+
+  final bool ok;
+  final int versions;
+  final int operations;
+
+  @override
+  Json toJson() => {'ok': ok, 'versions': versions, 'operations': operations};
 }

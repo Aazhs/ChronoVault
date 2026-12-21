@@ -57,17 +57,31 @@ abstract class CoreService {
   /// State-change and progress notifications. Broadcast stream.
   Stream<CoreEvent> get events;
 
-  /// `cv_engine_open`. [workspaceRoot] is the user-selected directory,
-  /// [stateDir] the app-private directory for history/blobs/sync queue and
-  /// [deviceId] the UUID persisted by the host.
-  Future<void> open({
+  /// `cv_engine_open_workspace`. [workspaceRoot] is the user-selected
+  /// directory, [stateDir] the app-private directory for history/blobs/sync
+  /// queue and [deviceId] the UUID persisted by the host. [workspaceId] binds
+  /// the state dir to a shared workspace (every device of a cloud workspace
+  /// opens with the same id so their histories share one root); null reuses
+  /// the stored id or creates one for a new state dir.
+  Future<WorkspaceInfo> open({
     required String workspaceRoot,
     required String stateDir,
     required String deviceId,
+    String? workspaceId,
   });
+
+  /// `cv_workspace_info`.
+  Future<WorkspaceInfo> workspaceInfo();
+
+  /// `cv_verify` (CV-14): re-checks the tamper-evident hash chain. A broken
+  /// chain throws [CoreException] with [CoreErrorCode.integrityFailure].
+  Future<VerifyResult> verify();
 
   /// `cv_engine_close`. Safe to call when already closed.
   Future<void> close();
+
+  /// Closes the engine and releases the event stream and any worker.
+  Future<void> dispose();
 
   /// `cv_execute`.
   Future<OperationResult> execute(OperationRequest request);
@@ -85,10 +99,12 @@ abstract class CoreService {
   /// `cv_history`.
   Future<HistorySnapshot> history();
 
-  /// `cv_branch_create`. [fromVersionId] null means head.
+  /// `cv_branch_create`. [fromVersionId] null means head. Does NOT switch to
+  /// the new branch: call [checkout] with its head afterwards.
   Future<Branch> createBranch(String name, {String? fromVersionId});
 
-  /// `cv_checkout`. Returns the new head version id.
+  /// `cv_checkout`. Returns the new head version id. Throws
+  /// [CoreErrorCode.conflict] instead of overwriting unrecorded local edits.
   Future<String> checkout(
     String versionId, {
     CancelToken? cancel,
@@ -98,7 +114,10 @@ abstract class CoreService {
   /// `cv_compare`.
   Future<VersionComparison> compare(String versionA, String versionB);
 
-  /// `cv_restore`. [path] null restores the whole workspace.
+  /// `cv_restore`. [path] null restores the whole workspace. Every changed
+  /// file becomes its own operation (`restore`, or `delete` when the file is
+  /// absent in that version); the last one is returned. Nothing to change
+  /// throws [CoreErrorCode.invalidState].
   Future<Operation> restore(
     String versionId, {
     String? path,
