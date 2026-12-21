@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../core/contracts/contracts.dart';
+import 'crash_reporting.dart';
 import '../core/core_service.dart';
 import '../core/factory/core_factory.dart';
 import '../core/prefs/app_preferences.dart';
@@ -64,6 +65,11 @@ final stateDirResolverProvider =
       };
     });
 
+/// Crash reporting hook (CV-12); `main()` installs the real one.
+final crashReporterProvider = Provider<CrashReporter>(
+  (ref) => LocalLogCrashReporter(),
+);
+
 // ---- Core ---------------------------------------------------------------------
 
 /// Chooses the core implementation once per app run (native FFI when
@@ -92,6 +98,8 @@ final coreSessionProvider = FutureProvider<bool>((ref) async {
     workspaceRoot: root,
     stateDir: stateDir,
     deviceId: deviceId,
+    // A folder opened for an existing cloud workspace joins its history.
+    workspaceId: ref.read(preferencesProvider).linkedWorkspaceId(root),
   );
   ref.onDispose(() => service.close());
   return true;

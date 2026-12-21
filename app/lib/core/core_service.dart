@@ -150,4 +150,10 @@ abstract class CoreService {
 
   /// Reads the current working-tree content of [path].
   Future<Uint8List> readFile(String path);
+
+  /// Text content of [path] as it was in [versionId] (time-travel scrubber,
+  /// CV-19). Built on `cv_compare` against the root version, so it needs no
+  /// extra ABI. Throws `not_found` when the file is absent in that version and
+  /// `unsupported` for binary or unavailable content.
+  Future<String> readTextAt(String versionId, String path);
 }

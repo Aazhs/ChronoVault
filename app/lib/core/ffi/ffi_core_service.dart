@@ -10,6 +10,7 @@ import 'package:ffi/ffi.dart';
 import '../contracts/contracts.dart';
 import '../contracts/json_util.dart' show parseList, requireField;
 import '../core_service.dart';
+import '../text_at_version.dart';
 import '../workspace_paths.dart';
 import 'native_bindings.dart';
 
@@ -391,6 +392,22 @@ class FfiCoreService implements CoreService {
     } on FileSystemException catch (e) {
       throw CoreException(CoreErrorCode.ioError, e.message);
     }
+  }
+
+  @override
+  Future<String> readTextAt(String versionId, String path) async {
+    _requireOpen();
+    final root = (await workspaceInfo()).rootVersionId;
+    if (versionId == root) {
+      throw CoreException(CoreErrorCode.notFound, '$path not in version');
+    }
+    final cmp = await compare(root, versionId);
+    for (final f in cmp.files) {
+      if (f.path == path && f.status != FileStatus.removed) {
+        return textFromAddedFile(f);
+      }
+    }
+    throw CoreException(CoreErrorCode.notFound, '$path not in version');
   }
 }
 

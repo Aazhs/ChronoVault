@@ -1,0 +1,79 @@
+import 'dart:typed_data';
+
+import '../core/contracts/contracts.dart';
+import 'cloud_models.dart';
+
+/// Everything the app needs from the cloud backend (Supabase). Feature code
+/// and the sync engine depend on this interface only, so tests and offline
+/// demos run on [FakeCloudRepository]. Privileged work stays server-side (RLS,
+/// RPCs, Edge Functions); the app only ever holds the anon key.
+abstract class CloudRepository {
+  /// Whether a real backend is configured (false for the offline fake).
+  bool get isConfigured;
+
+  CloudUser? get currentUser;
+
+  /// Emits the user on sign-in/out and token refresh.
+  Stream<CloudUser?> get userChanges;
+
+  Future<CloudUser> signIn({required String email, required String password});
+
+  /// Returns the user when a session started right away, or null when the
+  /// project requires email confirmation first.
+  Future<CloudUser?> signUp({required String email, required String password});
+
+  Future<void> signOut();
+
+  /// Upserts this device into `public.devices` (needed before pushing).
+  Future<void> registerDevice({
+    required String deviceId,
+    required String name,
+    required String platform,
+  });
+
+  Future<List<CloudWorkspace>> listWorkspaces();
+
+  /// Creates `public.workspaces` with [id] = the core's workspace id, so every
+  /// device's history shares one root. The creator becomes owner.
+  Future<CloudWorkspace> createWorkspace({
+    required String id,
+    required String name,
+  });
+
+  Future<List<CloudMember>> listMembers(String workspaceId);
+
+  /// Owners only. Throws [CloudException] when the email has no account.
+  Future<void> inviteMember(String workspaceId, String email, String role);
+
+  /// `push_operations`; results are in input order.
+  Future<List<PushItemResult>> pushOperations(List<Operation> operations);
+
+  /// `pull_operations_by_seq`.
+  Future<PullPage> pullOperations(
+    String workspaceId, {
+    required int sinceSeq,
+    int limit = 500,
+  });
+
+  /// Fires (debounced by the caller) when another device pushes operations
+  /// to [workspaceId] (Supabase Realtime).
+  Stream<void> remoteChanges(String workspaceId);
+
+  /// Content-addressed blob storage (`snapshots/<workspace>/<64 hex>`).
+  Future<bool> hasBlob(String workspaceId, String contentHash);
+  Future<void> uploadBlob(
+    String workspaceId,
+    String contentHash,
+    Uint8List bytes,
+  );
+
+  /// Null when the blob is not stored.
+  Future<Uint8List?> downloadBlob(String workspaceId, String contentHash);
+
+  /// Calls the `review-version` Edge Function (CV-13). Returns its JSON.
+  Future<Json> requestReview(Json request);
+}
+
+/// `sha256:<hex>` -> `<hex>` (storage keys avoid ':').
+String blobKey(String contentHash) =>
+    contentHash.startsWith('sha256:') ? contentHash.substring(7) : contentHash;

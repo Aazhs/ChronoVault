@@ -942,6 +942,20 @@ class MockCoreService implements CoreService {
   }
 
   @override
+  Future<String> readTextAt(String versionId, String path) async {
+    _requireOpen();
+    final snap = _versionFiles[versionId];
+    if (snap == null) {
+      throw CoreException(CoreErrorCode.notFound, 'Version $versionId');
+    }
+    final text = snap[path];
+    if (text == null) {
+      throw CoreException(CoreErrorCode.notFound, '$path not in version');
+    }
+    return text;
+  }
+
+  @override
   Future<Uint8List> readFile(String path) async {
     _requireOpen();
     final content = _files[_validPath(path)];

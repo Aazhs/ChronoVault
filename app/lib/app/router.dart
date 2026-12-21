@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../features/auth/sign_in_page.dart';
 import '../features/compare/compare_page.dart';
 import '../features/editor/editor_page.dart';
+import '../features/history/file_history_page.dart';
 import '../features/history/history_page.dart';
 import '../features/onboarding/onboarding_page.dart';
 import '../features/recovery/recovery_page.dart';
@@ -83,6 +84,12 @@ final routerProvider = Provider<GoRouter>((ref) {
         parentNavigatorKey: rootNavigatorKey,
         builder: (_, state) =>
             EditorPage(path: state.uri.queryParameters['path'] ?? ''),
+      ),
+      GoRoute(
+        path: AppRoutes.fileHistoryBase,
+        parentNavigatorKey: rootNavigatorKey,
+        builder: (_, state) =>
+            FileHistoryPage(path: state.uri.queryParameters['path'] ?? ''),
       ),
       ShellRoute(
         builder: (context, state, child) =>
