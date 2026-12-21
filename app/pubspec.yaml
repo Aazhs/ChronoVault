@@ -48,7 +48,8 @@ dependencies:
   intl: ^0.20.3
   collection: ^1.19.1
   uuid: ^4.7.0
-  connectivity_plus: ^7.3.2
+  # 7.1.0 introduced NWPath.isUltraConstrained, absent from the Xcode 16.4 SDK.
+  connectivity_plus: 7.0.0
   flutter_localizations:
     sdk: flutter
   crypto: ^3.0.8
