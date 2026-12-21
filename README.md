@@ -2,7 +2,7 @@
 
 ChronoVault is a fast, cross-platform, Git-like file recovery and version-control application for Windows, macOS, iPhone, and Android.
 
-It records file operations, supports undo and redo, preserves branching version histories, and synchronizes encrypted metadata and file snapshots through Supabase.
+It records file operations, supports undo and redo, preserves branching version histories, and synchronizes through Supabase. The [native blob API](docs/core/workspace.md#blob-transfer-through-abi-v1) supports encrypted content. The current Flutter sync path still uploads plaintext, and operation metadata remains readable.
 
 ChronoVault also includes planned **AI Version Review**, which explains what changed between versions, highlights possible issues, and helps users decide which version to keep. Exact changes always come from deterministic diffs, while AI provides the natural-language explanation.
 

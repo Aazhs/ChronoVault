@@ -65,10 +65,10 @@ One sync round:
 
 **Membership:** owners invite existing accounts by email with `invite_member(ws, invitee_email, member_role)`. The Sync page lists members through `workspace_member_list(ws)`, which exposes co-members' emails for that workspace only. Viewers can pull but not push; the server rejects their pushes and the UI explains why.
 
-**Interim content transfer:** the C ABI doesn't transfer blobs yet (see `docs/core/workspace.md`). Until it does, the sync engine reads content from and writes it to the working tree, always checked against the hashes in history. Two limits follow:
+The native [blob transfer API](core/workspace.md#blob-transfer-through-abi-v1) supports encrypted uploads and downloads. The Flutter sync engine still uses the working tree and checks content against the hashes in history. This has two limits.
 
 - Checking out an old *remote* version on another device still needs that content in the core's local store.
-- Blobs are stored in plaintext in a private, RLS-protected bucket until CV-15 adds client-side encryption.
+- Blobs are stored in plaintext in a private, RLS-protected bucket until the app integrates encrypted open, key management and the blob calls.
 
 ## AI Version Review (CV-13)
 

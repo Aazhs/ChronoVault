@@ -1,6 +1,7 @@
 #include "snapshot_test_util.h"
 #include "test_harness.h"
 
+#include "chronovault/model.h"
 #include "chronovault/sha256.h"
 #include "chronovault/snapshot/file_content_store.h"
 
@@ -132,6 +133,81 @@ CV_TEST(null_cipher_is_identity) {
     Bytes b = to_bytes("abc");
     CV_CHECK(*n.encrypt(b) == b);
     CV_CHECK(*n.decrypt(b) == b);
+}
+
+CV_TEST(cvb1_matches_independent_xchacha20_and_hkdf_vector) {
+    // Python cryptography HKDF-SHA512 and PyNaCl XChaCha20-Poly1305-IETF,
+    // key bytes 0..31, nonce bytes 0..23, plaintext "hello world".
+    Bytes key(32);
+    for (std::size_t i = 0; i < key.size(); ++i) key[i] = static_cast<std::uint8_t>(i);
+    const auto workspace = "11111111-2222-4333-8444-555555555555";
+    auto cipher = make_xchacha20_cipher(key, workspace).value();
+    auto hash = content_hash("hello world");
+    CV_CHECK_EQ(cipher->key_id(), "cvb1:1492a4f8814678a4c5a6b5cde6be016c");
+    CV_CHECK_EQ(cipher->address(hash), "694d4796d5968e9d52b590b6991985f6281559c48511d49f94fcbe3adb8c2345");
+    auto payload = base64_decode("Q1ZCMRSSpPiBRnikxaa1zea+AWwAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhd9mqKL"
+                                 "fiSbpry09mVGMuyGq3lIx09ToH6zfMc=");
+    CV_REQUIRE(payload.ok());
+    auto plain = cipher->decrypt(to_bytes(*payload));
+    CV_REQUIRE(plain.ok());
+    CV_CHECK_EQ(to_string(*plain), "hello world");
+
+    auto other = make_xchacha20_cipher(key, "21111111-2222-4333-8444-555555555555").value();
+    CV_CHECK(other->address(hash) != cipher->address(hash));
+    CV_CHECK_EQ(other->decrypt(to_bytes(*payload)).code(), ErrorCode::crypto_error);
+    CV_CHECK_EQ(make_xchacha20_cipher(Bytes(31), workspace).code(), ErrorCode::invalid_argument);
+}
+
+CV_TEST(encrypted_transfer_authenticates_before_atomic_publication) {
+    TempDir a, b;
+    const auto workspace = "11111111-2222-4333-8444-555555555555";
+    auto cipher = make_xchacha20_cipher(Bytes(32, 7), workspace).value();
+    auto wrong = make_xchacha20_cipher(Bytes(32, 8), workspace).value();
+    auto source = open_store(a.path, cipher);
+    auto dest = open_store(b.path, make_xchacha20_cipher(Bytes(32, 7), workspace).value());
+    CV_REQUIRE(source && dest);
+    const Bytes secret = to_bytes("private file contents for two devices");
+    auto hash = source->put(secret).value();
+    auto blob = source->export_blob(hash).value();
+    CV_CHECK_EQ(slurp(source->blob_path(hash)), blob);
+    CV_CHECK(std::search(blob.begin(), blob.end(), secret.begin(), secret.end()) == blob.end());
+    CV_CHECK_EQ(blob.size(), secret.size() + 60);
+    auto second = cipher->encrypt(secret).value();
+    CV_CHECK(!std::equal(blob.begin() + 20, blob.begin() + 44, second.begin() + 20));
+    CV_CHECK_EQ(wrong->decrypt(blob).code(), ErrorCode::crypto_error);
+    CV_CHECK(wrong->address(hash) != cipher->address(hash));
+    CV_CHECK_EQ(dest->blob_info(hash)->address, source->blob_info(hash)->address);
+    CV_CHECK(!dest->blob_info(hash)->present);
+
+    // Corrupt each header field, the tag and the ciphertext independently.
+    for (auto i : {0, 4, 20, 44, 60}) {
+        auto bad = blob;
+        bad[i] ^= 1;
+        CV_CHECK_EQ(dest->import_blob(hash, bad).code(), ErrorCode::crypto_error);
+    }
+    CV_CHECK_EQ(dest->import_blob(hash, {}).code(), ErrorCode::crypto_error);
+    CV_CHECK_EQ(dest->import_blob(hash, Bytes(blob.begin(), blob.end() - 1)).code(), ErrorCode::crypto_error);
+    CV_CHECK_EQ(dest->import_blob(hash, secret).code(), ErrorCode::crypto_error);
+    auto other = content_hash("other");
+    CV_CHECK_EQ(dest->import_blob(other, blob).code(), ErrorCode::integrity_failure);
+    CV_CHECK(!dest->contains(hash) && !dest->contains(other));
+
+    CV_REQUIRE(dest->import_blob(hash, blob).ok());
+    CV_CHECK_EQ(dest->get(hash).value(), secret);
+    CV_REQUIRE(dest->import_blob(hash, second).ok());
+    CV_CHECK_EQ(dest->export_blob(hash).value(), blob);
+    auto bad = blob;
+    bad.back() ^= 1;
+    CV_CHECK_EQ(dest->import_blob(hash, bad).code(), ErrorCode::crypto_error);
+    CV_CHECK_EQ(dest->get(hash).value(), secret);
+    spit(dest->blob_path(hash), bad);
+    CV_CHECK_EQ(dest->export_blob(hash).code(), ErrorCode::crypto_error);
+    CV_REQUIRE(dest->import_blob(hash, blob).ok());
+    CV_CHECK_EQ(dest->get(hash).value(), secret);
+
+    auto empty = source->put({}).value();
+    CV_REQUIRE(dest->import_blob(empty, source->export_blob(empty).value()).ok());
+    CV_CHECK(dest->get(empty)->empty());
 }
 
 CV_TEST_MAIN()

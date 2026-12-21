@@ -29,6 +29,7 @@ namespace {
 
 constexpr std::string_view kComponent = "workspace";
 constexpr int kConfigFormat = 1;
+constexpr int kEncryptedConfigFormat = 2;
 constexpr int kCheckpointFormat = 1;
 constexpr std::size_t kFileMapCacheLimit = 64;
 constexpr std::size_t kMaxDiffBytes = 2 * 1024 * 1024;  // larger files get no line diff
@@ -442,7 +443,8 @@ Workspace::~Workspace() {
     if (!st.ok()) log::warn(kComponent, "flush on close failed: " + st.message());
 }
 
-Result<std::unique_ptr<Workspace>> Workspace::open(const WorkspaceOptions& in) {
+Result<std::unique_ptr<Workspace>> Workspace::open(
+    const WorkspaceOptions& in, std::optional<std::span<const std::uint8_t>> key) {
     auto impl = std::make_unique<Impl>();
     WorkspaceOptions& o = impl->opt;
     o = in;
@@ -474,10 +476,9 @@ Result<std::unique_ptr<Workspace>> Workspace::open(const WorkspaceOptions& in) {
 
     // Workspace identity.
     bool fresh = !fs::exists(impl->config_path());
+    std::string stored_key_id = "none";
     if (fresh) {
         impl->workspace_id = o.workspace_id.empty() ? new_id() : o.workspace_id;
-        Json cfg{{"format", kConfigFormat}, {"workspace_id", impl->workspace_id}};
-        CV_RETURN_IF_ERROR(write_file_atomic(impl->config_path(), cfg.dump(), o.fsync));
     } else {
         auto text = read_text(impl->config_path());
         CV_RETURN_IF_ERROR(text);
@@ -485,13 +486,33 @@ Result<std::unique_ptr<Workspace>> Workspace::open(const WorkspaceOptions& in) {
         if (!cfg.ok() || !cfg->is_object() || !(*cfg).contains("workspace_id") || !(*cfg)["workspace_id"].is_string() ||
             !Uuid::is_valid((*cfg)["workspace_id"].get<std::string>()))
             return err(ErrorCode::integrity_failure, "state dir config.json is corrupt");
+        if ((*cfg)["format"] == kEncryptedConfigFormat && (*cfg)["blob_key_id"].is_string() &&
+            (*cfg)["blob_key_id"] != "none") {
+            stored_key_id = (*cfg)["blob_key_id"].get<std::string>();
+        } else if ((*cfg)["format"] != kConfigFormat || cfg->contains("blob_key_id")) {
+            return err(ErrorCode::integrity_failure, "invalid workspace blob configuration");
+        }
         impl->workspace_id = Uuid::parse((*cfg)["workspace_id"].get<std::string>())->to_string();
         if (!o.workspace_id.empty() && o.workspace_id != impl->workspace_id)
             return err(ErrorCode::invalid_argument, "state dir belongs to workspace " + impl->workspace_id);
     }
     impl->root_id = root_version_id_for(impl->workspace_id);
 
-    auto store = FileContentStore::open(o.state_dir / "store");
+    std::shared_ptr<const IBlobCipher> cipher = std::make_shared<NullCipher>();
+    if (key) {
+        auto encrypted = make_xchacha20_cipher(*key, impl->workspace_id);
+        CV_RETURN_IF_ERROR(encrypted);
+        cipher = std::move(*encrypted);
+    }
+    if (fresh) {
+        Json cfg{{"format", key ? kEncryptedConfigFormat : kConfigFormat}, {"workspace_id", impl->workspace_id}};
+        if (key) cfg["blob_key_id"] = cipher->key_id();
+        CV_RETURN_IF_ERROR(write_file_atomic(impl->config_path(), cfg.dump(), o.fsync));
+    } else if (stored_key_id != cipher->key_id()) {
+        return err(ErrorCode::crypto_error, "workspace blob key or encryption mode mismatch");
+    }
+
+    auto store = FileContentStore::open(o.state_dir / "store", std::move(cipher));
     CV_RETURN_IF_ERROR(store);
     impl->store = std::move(*store);
     impl->fs = std::make_unique<LocalWorkspaceFs>(o.root, ignored);
@@ -885,6 +906,21 @@ Result<SnapshotManifest> Workspace::snapshot(const LongOpContext& ctx) {
 
 // ---- sync -------------------------------------------------------------------
 
+Result<BlobInfo> Workspace::blob_info(std::string_view hash) const {
+    std::lock_guard lock(impl_->mu);
+    return impl_->store->blob_info(hash);
+}
+
+Result<Bytes> Workspace::export_blob(std::string_view hash) const {
+    std::lock_guard lock(impl_->mu);
+    return impl_->store->export_blob(hash);
+}
+
+Status Workspace::import_blob(std::string_view hash, const Bytes& blob) {
+    std::lock_guard lock(impl_->mu);
+    return impl_->store->import_blob(hash, blob);
+}
+
 std::vector<sync::QueuedOperation> Workspace::sync_pending() const {
     std::lock_guard lock(impl_->mu);
     return impl_->sync->pending();
@@ -921,7 +957,7 @@ Status Workspace::apply_remote(const Operation& op) {
 
     // Best effort: mirror the change into the workspace when its content is on
     // this device and the file is exactly in the state the operation expects.
-    // Blob download is not part of the ABI yet (see docs/core/workspace.md).
+    // Import the needed blobs before calling sync_import to materialize them here.
     auto cur = I.current_hash(op.path);
     if (!cur.ok() || *cur != op.before_hash) {
         log::warn(kComponent, "remote change to " + op.path + " recorded in history; workspace file differs, not touched");

@@ -45,7 +45,12 @@ Result<std::string> FileContentStore::put(const Bytes& data) {
     return hash;
 }
 
-Result<Bytes> FileContentStore::get(std::string_view hash) const {
+Result<BlobInfo> FileContentStore::blob_info(std::string_view hash) const {
+    if (!is_valid_content_hash(hash)) return Error{ErrorCode::invalid_argument, "malformed content hash"};
+    return BlobInfo{cipher_->address(hash), cipher_->key_id(), contains(hash)};
+}
+
+Result<Bytes> FileContentStore::read_blob(std::string_view hash) const {
     if (!is_valid_content_hash(hash))
         return Result<Bytes>(ErrorCode::invalid_argument, "malformed content hash");
     fs::path p = blob_path(hash);
@@ -55,11 +60,37 @@ Result<Bytes> FileContentStore::get(std::string_view hash) const {
     Bytes raw;
     Status st = detail::read_whole_file(p, raw);
     if (!st.ok()) return st.error();
-    auto plain = cipher_->decrypt(raw);
+    return raw;
+}
+
+Result<Bytes> FileContentStore::verify_blob(std::string_view hash, const Bytes& blob) const {
+    auto plain = cipher_->decrypt(blob);
     CV_RETURN_IF_ERROR(plain);
     if (content_hash(std::span<const std::uint8_t>(*plain)) != hash)
         return Result<Bytes>(ErrorCode::integrity_failure, "blob hash mismatch: " + std::string(hash));
     return std::move(plain).value();
+}
+
+Result<Bytes> FileContentStore::get(std::string_view hash) const {
+    auto raw = read_blob(hash);
+    CV_RETURN_IF_ERROR(raw);
+    return verify_blob(hash, *raw);
+}
+
+Result<Bytes> FileContentStore::export_blob(std::string_view hash) const {
+    auto raw = read_blob(hash);
+    CV_RETURN_IF_ERROR(raw);
+    CV_RETURN_IF_ERROR(verify_blob(hash, *raw));
+    return raw;
+}
+
+Status FileContentStore::import_blob(std::string_view hash, const Bytes& blob) {
+    if (!is_valid_content_hash(hash)) return Error{ErrorCode::invalid_argument, "malformed content hash"};
+    CV_RETURN_IF_ERROR(verify_blob(hash, blob));
+    // Keep a valid local copy, even if another device used a different nonce.
+    // A verified download can also repair a corrupt local copy.
+    if (contains(hash) && get(hash).ok()) return {};
+    return detail::atomic_write_file(blob_path(hash), blob.data(), blob.size(), dir_ / "tmp");
 }
 
 } // namespace chronovault

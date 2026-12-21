@@ -92,6 +92,14 @@ CV_API void cv_engine_close(cv_engine* engine);
 CV_API cv_status cv_engine_open_workspace(const char* workspace_root, const char* state_dir,
                                           const char* device_id, const char* workspace_id,
                                           cv_engine** out_engine, char** out_json);
+/* Like cv_engine_open_workspace, with encrypted blobs (CV-15). Supply a
+ * random 32-byte workspace key from secure storage, borrowed for this call.
+ * The host owns and clears it. A wrong key or switching an existing state
+ * directory between encrypted and plaintext modes returns CV_ERR_CRYPTO. */
+CV_API cv_status cv_engine_open_workspace_encrypted(
+    const char* workspace_root, const char* state_dir, const char* device_id, const char* workspace_id,
+    const uint8_t* key, uint32_t key_size, cv_engine** out_engine, char** out_json);
+
 /* Result: WorkspaceInfo {"abi_version","workspace_id","device_id","workspace_root",
  * "state_dir","root_version_id","head","current_branch","version_count","pending_count"} */
 CV_API cv_status cv_workspace_info(cv_engine* engine, char** out_json);
@@ -133,6 +141,19 @@ CV_API cv_status cv_restore(cv_engine* engine, const char* version_id, const cha
 /* Scans the workspace and records a snapshot manifest. Result: SnapshotManifest */
 CV_API cv_status cv_snapshot(cv_engine* engine, cv_cancel_token* cancel,
                              cv_progress_fn progress, void* user_data, char** out_json);
+
+/* ---- Blob transfer (CV-15) -------------------------------------------- */
+/* hash: expected plaintext "sha256:<64 lowercase hex>" from an operation
+ * or snapshot chunk. These calls never read or modify the working tree.
+ * Result: BlobInfo {"address":<64 hex>,"key_id":string,"present":bool}.
+ * The remote address is available even before a blob has been downloaded. */
+CV_API cv_status cv_blob_info(cv_engine* engine, const char* hash, char** out_json);
+/* Result: BlobInfo plus "blob_base64", the verified stored bytes. These are
+ * PLAINTEXT unless opened with cv_engine_open_workspace_encrypted. */
+CV_API cv_status cv_blob_export(cv_engine* engine, const char* hash, char** out_json);
+/* Authenticate and verify before publishing. Import the needed blobs BEFORE
+ * cv_sync_import to materialize a remote fast-forward. Result: BlobInfo. */
+CV_API cv_status cv_blob_import(cv_engine* engine, const char* hash, const char* blob_base64, char** out_json);
 
 /* ---- Sync (CV-05) ----------------------------------------------------- */
 /* Result: {"pending":[QueuedOperation...]} */

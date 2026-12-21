@@ -2,15 +2,15 @@
 // Encrypted blob boundary (CV-04).
 //
 // FileContentStore applies an IBlobCipher at the store boundary: the content
-// hash is ALWAYS computed over plaintext; only ciphertext reaches disk (and,
-// later, the cloud uploader, which reads the stored bytes). Production builds
-// must plug in a platform AEAD (AES-256-GCM or ChaCha20-Poly1305) behind this
-// interface; none is implemented here because the core has no crypto deps.
+// hash always identifies plaintext. The stored bytes are also the transfer
+// payload. A keyed cipher supplies a separate opaque remote address.
 
 #include "chronovault/storage.h"
 
 #include <array>
 #include <cstdint>
+#include <memory>
+#include <span>
 #include <string>
 
 namespace chronovault {
@@ -20,11 +20,19 @@ public:
     virtual ~IBlobCipher() = default;
     /// Identifies the key (never the key itself) for rotation/diagnostics.
     virtual std::string key_id() const = 0;
+    /// Storage object name for a validated sha256:<hex> content hash.
+    virtual std::string address(std::string_view hash) const { return std::string(hash.substr(7)); }
     virtual Result<Bytes> encrypt(const Bytes& plaintext) const = 0;
     /// Must return ErrorCode::crypto_error if the blob cannot be decrypted
     /// (wrong key, truncated or tampered ciphertext).
     virtual Result<Bytes> decrypt(const Bytes& ciphertext) const = 0;
 };
+
+/// XChaCha20-Poly1305 with workspace-scoped encryption and addressing keys.
+/// Supply a random 32-byte key and the canonical workspace UUID. The caller
+/// owns the input key and can wipe it immediately after this call.
+Result<std::shared_ptr<const IBlobCipher>> make_xchacha20_cipher(
+    std::span<const std::uint8_t> key, std::string_view workspace_id);
 
 /// Identity cipher: blobs are stored as plaintext.
 class NullCipher final : public IBlobCipher {

@@ -110,8 +110,13 @@ Json info_json(const Workspace& ws) {
                 {"pending_count", ws.sync_pending().size()}};
 }
 
+Json blob_info_json(const BlobInfo& info) {
+    return Json{{"address", info.address}, {"key_id", info.key_id}, {"present", info.present}};
+}
+
 cv_status open_engine(const char* root, const char* state, const char* device, const char* workspace_id,
-                      cv_engine** out_engine, char** out_json) {
+                      cv_engine** out_engine, char** out_json,
+                      std::optional<std::span<const uint8_t>> key = std::nullopt) {
     if (!out_engine) return fail(out_json, ErrorCode::invalid_argument, "out_engine is null");
     *out_engine = nullptr;
     if (!root || !state || !device) return fail(out_json, ErrorCode::invalid_argument, "workspace_root, state_dir and device_id are required");
@@ -120,7 +125,7 @@ cv_status open_engine(const char* root, const char* state, const char* device, c
     o.state_dir = utf8_path(state);
     o.device_id = device;
     if (workspace_id) o.workspace_id = workspace_id;
-    auto ws = Workspace::open(o);
+    auto ws = Workspace::open(o, key);
     if (!ws.ok()) return fail(out_json, ws.error());
     auto* e = new cv_engine{std::move(*ws)};
     *out_engine = e;
@@ -176,6 +181,18 @@ CV_API cv_status cv_engine_open_workspace(const char* workspace_root, const char
     return guarded(out_json, [&] {
         const char* ws = (workspace_id && *workspace_id) ? workspace_id : nullptr;
         return open_engine(workspace_root, state_dir, device_id, ws, out_engine, out_json);
+    });
+}
+
+CV_API cv_status cv_engine_open_workspace_encrypted(
+    const char* workspace_root, const char* state_dir, const char* device_id, const char* workspace_id,
+    const uint8_t* key, uint32_t key_size, cv_engine** out_engine, char** out_json) {
+    if (out_json) *out_json = nullptr;
+    if (out_engine) *out_engine = nullptr;
+    return guarded(out_json, [&] {
+        if (!key || key_size != 32) return fail(out_json, ErrorCode::invalid_argument, "workspace key must be 32 bytes");
+        return open_engine(workspace_root, state_dir, device_id, workspace_id, out_engine, out_json,
+                           std::span<const uint8_t>(key, key_size));
     });
 }
 
@@ -321,6 +338,53 @@ CV_API cv_status cv_snapshot(cv_engine* engine, cv_cancel_token* cancel, cv_prog
         auto m = engine->ws->snapshot(make_ctx(cancel, progress, user_data));
         if (!m.ok()) return fail(out_json, m.error());
         put(out_json, manifest_to_json(*m));
+        return CV_OK;
+    });
+}
+
+// ---- Blob transfer ------------------------------------------------------------
+
+CV_API cv_status cv_blob_info(cv_engine* engine, const char* hash, char** out_json) {
+    CV_NEED_OUT(out_json);
+    return guarded(out_json, [&] {
+        CV_NEED_ENGINE(engine, out_json);
+        if (!hash) return fail(out_json, ErrorCode::invalid_argument, "hash is null");
+        auto info = engine->ws->blob_info(hash);
+        if (!info.ok()) return fail(out_json, info.error());
+        put(out_json, blob_info_json(*info));
+        return CV_OK;
+    });
+}
+
+CV_API cv_status cv_blob_export(cv_engine* engine, const char* hash, char** out_json) {
+    CV_NEED_OUT(out_json);
+    return guarded(out_json, [&] {
+        CV_NEED_ENGINE(engine, out_json);
+        if (!hash) return fail(out_json, ErrorCode::invalid_argument, "hash is null");
+        auto blob = engine->ws->export_blob(hash);
+        if (!blob.ok()) return fail(out_json, blob.error());
+        auto info = engine->ws->blob_info(hash);
+        if (!info.ok()) return fail(out_json, info.error());
+        auto result = blob_info_json(*info);
+        result["blob_base64"] = base64_encode(to_string(*blob));
+        put(out_json, result);
+        return CV_OK;
+    });
+}
+
+CV_API cv_status cv_blob_import(cv_engine* engine, const char* hash, const char* blob_base64, char** out_json) {
+    CV_NEED_OUT(out_json);
+    return guarded(out_json, [&] {
+        CV_NEED_ENGINE(engine, out_json);
+        if (!hash || !blob_base64) return fail(out_json, ErrorCode::invalid_argument, "hash and blob_base64 are required");
+        auto info = engine->ws->blob_info(hash);
+        if (!info.ok()) return fail(out_json, info.error());
+        auto blob = base64_decode(blob_base64);
+        if (!blob.ok()) return fail(out_json, blob.error());
+        auto st = engine->ws->import_blob(hash, to_bytes(*blob));
+        if (!st.ok()) return fail(out_json, st.error());
+        info->present = true;
+        put(out_json, blob_info_json(*info));
         return CV_OK;
     });
 }

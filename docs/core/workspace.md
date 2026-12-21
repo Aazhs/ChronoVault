@@ -49,7 +49,7 @@ overwritten.
 ## Persistence (`state_dir`)
 
 ```
-config.json         {"format":1,"workspace_id":...}
+config.json         {"format":1,"workspace_id":...} or format 2 with "blob_key_id"
 history.json        checkpoint {"format":1,"tree":VersionTree JSON,"operations":[...],"queue_watermark":n}
 history.journal     one JSON line per mutation since the checkpoint
 stacks.json         OperationEngine::serialize_stacks()
@@ -93,12 +93,47 @@ manifests/<id>.json snapshots taken with cv_snapshot
 The state dir may live inside the workspace (the CLI uses `<root>/.chronovault`). Its top-level
 name is then left out of scans, and any operation path inside it is `path_outside_workspace`.
 
+## Blob transfer through ABI v1
+
+The new calls are additive. Check for the symbols when loading older libraries.
+Use `cv_engine_open_workspace_encrypted` for encrypted transfers on every device.
+Pass the shared workspace UUID and the same 32 random key bytes from secure storage.
+The caller can wipe the key after open returns. A new encrypted state directory
+records only the public key ID in its format 2 configuration. An incorrect key
+or an attempt to change modes returns `crypto_error` before opening the store.
+Keep older binaries away from encrypted state directories. The original open
+functions create plaintext stores and keep their existing signatures.
+
+1. Take the expected `sha256:<hex>` from an operation's `after_hash` or a
+   manifest chunk. Include earlier revisions and referenced `before_hash` values
+   when transferring history. A multi-chunk manifest's file hash may have no
+   corresponding whole-file blob.
+2. Call `cv_blob_info(engine, hash, &json)` on either device. The result
+   `{"address":"<64 hex>","key_id":"cvb1:<32 hex>","present":false}`
+   includes the object name even on a device missing the content. Presence
+   checks only for a local file. Require an encrypted key ID for encrypted sync.
+3. On the sender, `cv_blob_export(engine, hash, &json)` verifies the stored
+   bytes and returns the same fields plus `blob_base64`. Upload the decoded
+   bytes to `<workspace_id>/<address>`. The object is immutable. Different
+   devices may generate different valid ciphertexts for the same address.
+4. On the receiver, base64-encode the downloaded object and call
+   `cv_blob_import(engine, hash, blob_base64, &json)` with the independently
+   expected hash. It verifies before atomic publication, keeps valid duplicates,
+   can repair corrupt copies, and returns BlobInfo with `present: true`.
+   Neither transfer call reads the working tree or changes history.
+5. Call `cv_sync_import` after importing the blobs. Fast-forwards can now
+   write files if local contents still match the operation's preconditions.
+   Importing a blob later makes it available for checkout or restore. It
+   does not replay an already recorded operation.
+
+Use standard padded base64 and free every JSON result with `cv_string_free`.
+Missing blobs return `not_found`. Malformed hashes or base64 return
+`invalid_argument`. See [the storage format](snapshot.md#encryption-boundary)
+for integrity errors and key management. Run these whole-blob calls off the UI
+thread and enforce download size limits in the transport.
+
 ## Known limits (tracked follow-ups)
 
-- **No blob transfer in the ABI yet.** `cv_sync_import` records remote operations in history, and
-  their file trees are correct, but the workspace file only changes when its content is already
-  in the local store. Downloading content (and uploading encrypted blobs, CV-15) needs new ABI
-  calls before M3.
 - Whole files are still read into memory (`IWorkspaceFs` has no streaming API).
 - Opening a new state dir records the existing files one by one. If that fails part way through,
   the remaining files stay untracked until they are next touched.

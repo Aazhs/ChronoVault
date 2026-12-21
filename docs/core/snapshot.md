@@ -1,7 +1,7 @@
 # Snapshot and integrity layer (CV-04)
 
 Module `cv_snapshot` (headers in `core/include/chronovault/snapshot/`, tests in `core/tests/snapshot/`).
-Depends only on `cv_foundation`.
+Depends on `cv_foundation` and the vendored `cv_monocypher` library.
 
 ## Components
 
@@ -9,7 +9,7 @@ Depends only on `cv_foundation`.
 |---|---|
 | `local_fs.h` | `LocalWorkspaceFs : IWorkspaceFs` over a real directory |
 | `file_content_store.h` | `FileContentStore : IContentStore`, durable CAS |
-| `cipher.h` | `IBlobCipher`, `NullCipher`, test-only `XorTestCipher` |
+| `cipher.h` | `IBlobCipher`, `make_xchacha20_cipher`, `NullCipher`, test-only `XorTestCipher` |
 | `chunker.h` | `ChunkerConfig`, `chunk_sizes()` content-defined chunking |
 | `manifest.h` | `SnapshotManifest`, `create_snapshot`, `restore_snapshot`, `read_file_from_manifest`, `diff_manifests`, JSON |
 
@@ -79,7 +79,53 @@ any semantic or hash mismatch -> `integrity_failure`.
 
 ## Encryption boundary
 
-`FileContentStore` takes an `IBlobCipher`. Content hashes are always of plaintext; only `encrypt(plaintext)` is
-written to disk (and is what a cloud uploader should send). Decrypt failure -> `crypto_error`; successful
-decrypt with wrong hash -> `integrity_failure`. `NullCipher` is identity. `XorTestCipher` is **TEST ONLY and not
-secure**; production must plug in a platform AEAD (AES-256-GCM or ChaCha20-Poly1305) with per-blob nonces.
+The same `FileContentStore` handles operation content and snapshot chunks.
+`NullCipher` preserves plaintext for legacy workspaces, with the bare SHA-256
+hex digest as the remote address. `XorTestCipher` is test-only. Encrypted
+workspaces use [Monocypher 4.0.3](../../core/third_party/monocypher/README.md)
+built from vendored C sources. The build also links Security on Apple platforms
+or bcrypt on Windows. No crypto library installation is required.
+
+### CVB1 format
+
+HKDF-SHA-512 derives 80 bytes from the 32-byte random workspace key, using
+the lowercase canonical workspace UUID as salt and `ChronoVault/blob/CVB1`
+as info (both ASCII without NUL). The first 32 bytes key XChaCha20-Poly1305,
+the next 32 key HMAC-SHA-512, and the final 16 form a public identifier.
+The ABI renders this identifier as `cvb1:` followed by lowercase hex.
+The cipher wipes the derived material on destruction.
+
+| Byte offset | Bytes | Meaning |
+|---:|---:|---|
+| 0 | 4 | ASCII `CVB1` |
+| 4 | 16 | Raw key identifier |
+| 20 | 24 | Random nonce |
+| 44 | 16 | Poly1305 authentication tag |
+| 60 | remainder | Ciphertext, possibly empty |
+
+Every encryption uses a fresh nonce from SecRandomCopyBytes (macOS/iOS),
+BCryptGenRandom (Windows) or /dev/urandom (Linux/Android). Failure to obtain
+randomness fails the operation. The first 44 bytes are authenticated as
+associated data. The remote object name is the first 32 bytes of HMAC-SHA-512
+over the ASCII plaintext content hash including `sha256:`, encoded as
+64 lowercase hex characters. The expected content hash always comes from
+the caller. Both [transfer directions](workspace.md#blob-transfer-through-abi-v1)
+authenticate and rehash the plaintext. Invalid headers, wrong keys, truncation
+and tampering return `crypto_error`. A valid blob supplied for a different hash
+returns `integrity_failure`. Neither failure publishes downloaded bytes.
+
+### Scope and key lifecycle
+
+Encryption covers stored and transferred blob bytes. The working tree,
+local hash names, manifests and operation metadata remain readable. The
+address hides the digest in the object name, but the existing operation
+protocol still discloses plaintext hashes and allows guessed-content checks.
+Size, deduplication and access patterns remain visible.
+
+The host must generate a high-entropy key, wrap it per authorized device or
+member, provide secure storage and recovery, and use encrypted open on each
+device. This core does not store or recover the workspace key. In-place
+migration and rotation are not implemented. A future rotation should stage
+a new key and store, re-encrypt and verify all reachable history and chunks,
+upload under the new addresses, and switch devices only after verification.
+Keep old keys and objects until recovery and rollback are no longer needed.

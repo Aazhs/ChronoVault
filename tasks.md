@@ -21,7 +21,7 @@ The plan is designed for two developers working simultaneously. Each workstream 
 | CV-12 Product hardening | 🟡 Partly done | Settings, crash-report hook (`app/lib/app/crash_reporting.dart`), shortcuts, CI (`.github/workflows/`) | Widget tests; CI on push. Open: ARB localization of the new screens, release signing, mobile packaging of libchronovault (with CV-06b) |
 | CV-13 AI Version Review | ✅ Done | `app/lib/review/`, `app/lib/features/review/`, `supabase/functions/review-version/` (Gemini) | `test/review/`, `deno test …/review_test.ts`, live smoke test (cache hit verified) |
 | CV-14 Tamper-evident history | ✅ Done | `core/include/chronovault/integrity.h`, `docs/core/integrity.md`, migration `20261221000008` | `test_foundation_integrity` (golden vectors), `test_graph_version_tree`, `test_workspace`, `cli_e2e`, SQL `08_version_hash.sql` |
-| CV-15 End-to-end encryption | 🟢 Committed, not started | `IBlobCipher` boundary exists (CV-04) | Add-on #2 |
+| CV-15 End-to-end encryption | 🟡 Core implemented, app integration pending | `docs/core/snapshot.md`, `docs/core/workspace.md` | `test_snapshot_store`, `test_capi` |
 | CV-16 Delta sync stats | 🟡 App side done | Sync page shows bytes up/down per sync and per session | Core counters for snapshots still open (Developer 1) |
 | CV-17 `cv` CLI | ✅ Done | `core/tools/cv`, `docs/cli.md` | `cli_e2e` (two devices + conflict + tamper detection) |
 | CV-18 Auto-capture file watcher | 🟡 After M2 | — | Add-on #5 |
@@ -38,7 +38,7 @@ Legend: 🟢 committed to now, 🟡 after M2 if on schedule, 🔵 high-impact ba
 
 Setup and run instructions for everything are in [docs/getting-started.md](docs/getting-started.md). Cloud, sync, AI review and deployment: [docs/cloud.md](docs/cloud.md).
 
-**Open items for Developer 1 found during Dev-2 integration:** (1) blob transfer in the C ABI (`cv_blob_get`/`cv_blob_put` or similar), so a device can check out remote versions whose content it never had; the app works around it by moving content through the working tree, verified by hash (docs/cloud.md); (2) CV-15 encryption before blobs leave the device; (3) CV-06b mobile packaging so iOS/Android load libchronovault (desktop and tests work today).
+The core supports encrypted blob transfer by content hash. The app still needs to adopt the new [ABI calls](docs/core/workspace.md#blob-transfer-through-abi-v1) and manage keys. CV-06b mobile packaging remains open.
 
 **How to verify:**
 
@@ -49,10 +49,8 @@ Setup and run instructions for everything are in [docs/getting-started.md](docs/
 **Known follow-ups from the first batch** (pick up with CV-06 and CV-11):
 
 - ~~**Wire the engine.**~~ Done in CV-06a (`Workspace`: hooks, `IHistorySink`, one shared `LamportClock`).
-- **Blob transfer (needed for M3).** `cv_sync_import` records remote operations in history, but the ABI cannot move file content yet, so a pulled change only reaches the working folder if its blob is already local. Add blob export/import calls (with CV-15 encryption) before the cloud vertical slice.
 - **Large files.** `IWorkspaceFs` has no streaming read or write, so whole files are loaded into memory. Add streaming before supporting very large files.
 - **Garbage collection.** `IContentStore` has no delete or list, so there is no GC for orphaned chunks.
-- **Encryption.** Only `NullCipher` and the test-only `XorTestCipher` exist. Production needs a platform AEAD.
 - **Diff and branch metadata.** Diff hunks may contain git-style `\ No newline at end of file` lines, so the UI must tolerate them. Branch archival is persisted as `archived_branch_ids` in the tree JSON. The schema has no field for it yet.
 - **Contract additions.** Supabase `push_operations` accepts optional `branch_id`, `label` and `manifest_id`, and `pull_operations` returns `branch_id`. These are additive. Real-Supabase-only behaviour still needs checking: Storage keys containing `:`, Realtime, PostgREST `"limit"` argument, service-role bypass.
 - **Flutter.** `CoreService` adds `listFiles` and `readFile`, which are not in the C ABI. The real adapter implements them with `dart:io`. The Android folder picker path needs a device check on Android 11 and later.

@@ -189,7 +189,7 @@
     },
 
     "WorkspaceInfo": {
-      "description": "CV-06: cv_engine_open_workspace / cv_workspace_info result.",
+      "description": "Result of cv_engine_open_workspace, cv_engine_open_workspace_encrypted or cv_workspace_info.",
       "type": "object",
       "required": ["abi_version", "workspace_id", "device_id", "workspace_root", "state_dir", "root_version_id", "head", "current_branch", "version_count", "pending_count"],
       "properties": {
@@ -203,6 +203,28 @@
         "current_branch": { "$ref": "#/$defs/Uuid" },
         "version_count": { "type": "integer", "minimum": 1 },
         "pending_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+
+    "BlobInfo": {
+      "description": "cv_blob_info and cv_blob_import result. Address is the storage object name scoped under the workspace UUID.",
+      "type": "object",
+      "required": ["address", "key_id", "present"],
+      "properties": {
+        "address": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "key_id": { "type": "string", "pattern": "^(none|cvb1:[0-9a-f]{32})$" },
+        "present": { "type": "boolean", "description": "Local file exists. Export or read verifies its integrity." }
+      }
+    },
+
+    "BlobExport": {
+      "description": "cv_blob_export result. Upload the decoded bytes, which are plaintext if key_id is none.",
+      "allOf": [{ "$ref": "#/$defs/BlobInfo" }],
+      "type": "object",
+      "required": ["blob_base64"],
+      "properties": {
+        "blob_base64": { "type": "string", "contentEncoding": "base64" },
+        "present": { "const": true }
       }
     },
 

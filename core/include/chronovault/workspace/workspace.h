@@ -15,6 +15,7 @@
 #include "chronovault/model.h"
 #include "chronovault/model_json.h"
 #include "chronovault/ops/engine.h"
+#include "chronovault/snapshot/file_content_store.h"
 #include "chronovault/snapshot/manifest.h"
 #include "chronovault/sync/engine.h"
 
@@ -23,6 +24,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -62,7 +64,10 @@ public:
     /// whose id is derived from workspace_id (identical on every device), and
     /// files already present in `root` are recorded as `create` operations on
     /// top of it so they become ordinary, syncable history.
-    static Result<std::unique_ptr<Workspace>> open(const WorkspaceOptions& options);
+    /// Pass a random 32-byte key to enable encrypted blobs. The key is
+    /// borrowed only during open. State directories cannot switch modes.
+    static Result<std::unique_ptr<Workspace>> open(
+        const WorkspaceOptions& options, std::optional<std::span<const std::uint8_t>> key = std::nullopt);
     ~Workspace() override;
     Workspace(const Workspace&) = delete;
     Workspace& operator=(const Workspace&) = delete;
@@ -103,6 +108,11 @@ public:
     /// Chunked, deduplicated manifest of the current workspace (version_id =
     /// head), persisted under state_dir/manifests/.
     Result<SnapshotManifest> snapshot(const LongOpContext& ctx = {});
+
+    // ---- transfer by plaintext content hash (no working tree access) -----
+    Result<BlobInfo> blob_info(std::string_view hash) const;
+    Result<Bytes> export_blob(std::string_view hash) const;
+    Status import_blob(std::string_view hash, const Bytes& blob);
 
     // ---- sync (cv_sync_pending, cv_sync_ack, cv_sync_import) --------------
     std::vector<sync::QueuedOperation> sync_pending() const;

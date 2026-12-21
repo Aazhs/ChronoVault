@@ -5,6 +5,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -92,6 +93,22 @@ std::string slurp(const fs::path& p) {
     return std::string(std::istreambuf_iterator<char>(in), {});
 }
 
+using Key = std::array<uint8_t, 32>;
+
+Call encrypted_open(const TempDir& dir, const char* device, const Key& key, cv_engine** engine) {
+    return call([&](char** o) {
+        return cv_engine_open_workspace_encrypted(dir.root().c_str(), dir.state().c_str(), device, kWs,
+                                                  key.data(), 32, engine, o);
+    });
+}
+
+void check_error(const Call& c, cv_status status) {
+    CV_CHECK_EQ(c.status, status);
+    CV_REQUIRE(c.json.contains("error"));
+    CV_CHECK_EQ(c.json["error"]["code"], cv_status_name(status));
+    CV_CHECK(c.json["error"]["message"].is_string());
+}
+
 struct Engine {
     TempDir dir;
     cv_engine* e = nullptr;
@@ -101,6 +118,7 @@ struct Engine {
         if (st != CV_OK) std::fprintf(stderr, "open failed: %s\n", info ? info : "?");
         cv_string_free(info);
     }
+    Engine(const char* dev, const Key& key) { encrypted_open(dir, dev, key, &e); }
     ~Engine() { cv_engine_close(e); }
 };
 
@@ -300,6 +318,125 @@ CV_TEST(sync_between_two_engines) {
     CV_REQUIRE(c.status == CV_OK);
     CV_REQUIRE(c.json["conflict_branches"].size() == 1);
     CV_CHECK_EQ(c.json["conflict_branches"][0]["origin"].get<std::string>(), std::string("conflict"));
+}
+
+CV_TEST(encrypted_blob_transfer_materializes_remote_history) {
+    const Key key{1, 2, 3};
+    Engine sender(kDevA, key), receiver(kDevB, key), wrong(kDevB, Key{4});
+    CV_REQUIRE(sender.e && receiver.e && wrong.e);
+    const std::string bytes("binary\0secret\xff", 14);
+    auto created = exec(sender.e, create("file", bytes));
+    CV_REQUIRE(created.status == CV_OK);
+    const std::string hash = created.json["operation"]["after_hash"];
+    // The requested revision no longer exists in the sending working tree.
+    CV_REQUIRE(exec(sender.e, edit("file", "a later edit")).status == CV_OK);
+    auto exported = call([&](char** o) { return cv_blob_export(sender.e, hash.c_str(), o); });
+    CV_REQUIRE(exported.status == CV_OK);
+    const std::string payload = exported.json["blob_base64"];
+    CV_REQUIRE(payload.size() > 80);
+    CV_CHECK(payload != b64(bytes));
+    CV_CHECK(exported.json.dump().find(hash.substr(7)) == std::string::npos);
+    const auto stored = sender.dir.path / "state/store/blobs" / hash.substr(7, 2) / hash.substr(9);
+    CV_CHECK_EQ(b64(slurp(stored)), payload);
+    auto info = call([&](char** o) { return cv_blob_info(receiver.e, hash.c_str(), o); });
+    CV_REQUIRE(info.status == CV_OK);
+    CV_CHECK_EQ(info.json["present"], false);
+    CV_CHECK_EQ(info.json["address"], exported.json["address"]);
+    CV_CHECK_EQ(info.json["key_id"], exported.json["key_id"]);
+    CV_CHECK(info.json["key_id"] != "none");
+    CV_CHECK(call([&](char** o) { return cv_blob_info(wrong.e, hash.c_str(), o); }).json["address"] != info.json["address"]);
+
+    auto receive = [&](cv_engine* e, const std::string& data) {
+        return call([&](char** o) { return cv_blob_import(e, hash.c_str(), data.c_str(), o); });
+    };
+    check_error(receive(wrong.e, payload), CV_ERR_CRYPTO);
+    auto corrupt = payload;
+    corrupt[80] = corrupt[80] == 'A' ? 'B' : 'A';
+    check_error(receive(receiver.e, corrupt), CV_ERR_CRYPTO);
+    check_error(receive(receiver.e, b64(bytes)), CV_ERR_CRYPTO);
+    check_error(call([&](char** o) { return cv_blob_export(receiver.e, hash.c_str(), o); }), CV_ERR_NOT_FOUND);
+    auto imported = receive(receiver.e, payload);
+    CV_REQUIRE(imported.status == CV_OK);
+    CV_CHECK_EQ(imported.json["present"], true);
+    CV_CHECK_EQ(imported.json["address"], info.json["address"]);
+    CV_CHECK(!fs::exists(receiver.dir.path / "work/file"));
+    CV_CHECK(call([&](char** o) { return cv_sync_pending(receiver.e, o); }).json["pending"].empty());
+
+    cv_engine_close(receiver.e);
+    receiver.e = nullptr;
+    CV_REQUIRE(encrypted_open(receiver.dir, kDevB, key, &receiver.e).status == CV_OK);
+    const auto pending = call([&](char** o) { return cv_sync_pending(sender.e, o); });
+    CV_REQUIRE(pending.status == CV_OK);
+    CV_REQUIRE(pending.json["pending"].size() == 2);
+    const auto ops = Json::array({pending.json["pending"][0]["operation"]}).dump();
+    auto result = call([&](char** o) { return cv_sync_import(receiver.e, ops.c_str(), o); });
+    CV_REQUIRE(result.status == CV_OK);
+    CV_CHECK_EQ(slurp(receiver.dir.path / "work/file"), bytes);
+    CV_CHECK_EQ(call([&](char** o) { return cv_blob_export(receiver.e, hash.c_str(), o); }).json, exported.json);
+
+    // The receiver can also check out an older version solely from imported content.
+    const auto& next = pending.json["pending"][1]["operation"];
+    const std::string next_hash = next["after_hash"];
+    auto edited = call([&](char** o) { return cv_blob_export(sender.e, next_hash.c_str(), o); });
+    CV_REQUIRE(edited.status == CV_OK);
+    const std::string next_blob = edited.json["blob_base64"];
+    CV_REQUIRE(call([&](char** o) { return cv_blob_import(receiver.e, next_hash.c_str(), next_blob.c_str(), o); }).status == CV_OK);
+    const auto edits = Json::array({next}).dump();
+    CV_REQUIRE(call([&](char** o) { return cv_sync_import(receiver.e, edits.c_str(), o); }).status == CV_OK);
+    CV_CHECK_EQ(slurp(receiver.dir.path / "work/file"), "a later edit");
+    const std::string version = created.json["operation"]["version_id"];
+    auto checkout = call([&](char** o) { return cv_checkout(receiver.e, version.c_str(), nullptr, nullptr, nullptr, o); });
+    CV_REQUIRE(checkout.status == CV_OK);
+    CV_CHECK_EQ(slurp(receiver.dir.path / "work/file"), bytes);
+}
+
+CV_TEST(blob_abi_legacy_and_error_json) {
+    Engine a, b(kDevB);
+    auto created = exec(a.e, create("file", ""));
+    CV_REQUIRE(created.status == CV_OK);
+    const std::string hash = created.json["operation"]["after_hash"];
+    auto out = call([&](char** o) { return cv_blob_export(a.e, hash.c_str(), o); });
+    CV_REQUIRE(out.status == CV_OK);
+    CV_CHECK_EQ(out.json["address"], hash.substr(7));
+    CV_CHECK_EQ(out.json["key_id"], "none");
+    CV_CHECK_EQ(out.json["blob_base64"], "");
+    CV_CHECK_EQ(cv_blob_info(a.e, hash.c_str(), nullptr), CV_ERR_INVALID_ARGUMENT);
+    check_error(call([&](char** o) { return cv_blob_info(nullptr, hash.c_str(), o); }), CV_ERR_INVALID_ARGUMENT);
+    check_error(call([&](char** o) { return cv_blob_info(a.e, "../bad", o); }), CV_ERR_INVALID_ARGUMENT);
+    check_error(call([&](char** o) { return cv_blob_export(a.e, nullptr, o); }), CV_ERR_INVALID_ARGUMENT);
+    check_error(call([&](char** o) { return cv_blob_import(b.e, hash.c_str(), nullptr, o); }), CV_ERR_INVALID_ARGUMENT);
+    check_error(call([&](char** o) { return cv_blob_import(b.e, hash.c_str(), "!!!!", o); }), CV_ERR_INVALID_ARGUMENT);
+    check_error(call([&](char** o) { return cv_blob_import(b.e, hash.c_str(), "YQ==", o); }), CV_ERR_INTEGRITY);
+    check_error(call([&](char** o) { return cv_blob_export(b.e, hash.c_str(), o); }), CV_ERR_NOT_FOUND);
+    CV_CHECK_EQ(call([&](char** o) { return cv_blob_import(b.e, hash.c_str(), "", o); }).status, CV_OK);
+    CV_CHECK_EQ(call([&](char** o) { return cv_blob_export(b.e, hash.c_str(), o); }).json, out.json);
+}
+
+CV_TEST(encrypted_open_rejects_missing_wrong_or_mismatched_keys) {
+    TempDir dir;
+    cv_engine* e = nullptr;
+    Key key;
+    key.fill('k');
+    auto open = [&](const uint8_t* data, uint32_t size) {
+        return call([&](char** o) { return cv_engine_open_workspace_encrypted(
+            dir.root().c_str(), dir.state().c_str(), kDevA, kWs, data, size, &e, o); });
+    };
+    check_error(open(nullptr, 32), CV_ERR_INVALID_ARGUMENT);
+    check_error(open(key.data(), 31), CV_ERR_INVALID_ARGUMENT);
+    CV_CHECK(e == nullptr);
+    CV_REQUIRE(encrypted_open(dir, kDevA, key, &e).status == CV_OK);
+    cv_engine_close(e);
+    CV_CHECK(slurp(dir.path / "state/config.json").find(std::string(32, 'k')) == std::string::npos);
+    check_error(encrypted_open(dir, kDevA, Key{9}, &e), CV_ERR_CRYPTO);
+    CV_CHECK(e == nullptr);
+    check_error(call([&](char** o) { return cv_engine_open_workspace(
+        dir.root().c_str(), dir.state().c_str(), kDevA, kWs, &e, o); }), CV_ERR_CRYPTO);
+    CV_CHECK(e == nullptr);
+    TempDir plain;
+    CV_REQUIRE(cv_engine_open_workspace(plain.root().c_str(), plain.state().c_str(), kDevA, kWs, &e, nullptr) == CV_OK);
+    cv_engine_close(e);
+    check_error(encrypted_open(plain, kDevA, key, &e), CV_ERR_CRYPTO);
+    CV_CHECK(e == nullptr);
 }
 
 CV_TEST(log_sink_receives_messages) {

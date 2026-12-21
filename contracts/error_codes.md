@@ -21,5 +21,5 @@ Never renumber; only append.
 | 12 | `serialization_error` | JSON encode/decode failure | no | Report bug |
 | 13 | `unsupported` | Feature unavailable on this platform/build | no | Hide feature |
 | 14 | `transport_error` | Network/sync transport failure | yes | Offline indicator + retry |
-| 15 | `crypto_error` | Encryption/decryption failure | no | Security warning |
+| 15 | `crypto_error` | Blob authentication failure, wrong workspace key or encryption mode mismatch | no | Security warning |
 | 99 | `internal` | Unexpected failure | no | Generic error + crash report hook |
