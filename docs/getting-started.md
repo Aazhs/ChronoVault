@@ -4,9 +4,9 @@ How to set up, build, test and run every part of ChronoVault. For what each modu
 
 ## Current state (read this first)
 
-- **The app uses a mock core.** It runs on `MockCoreService`, an in-memory fake seeded with a demo workspace. It is not yet connected to the C++ core: the C ABI implementation is CV-06 and the Dart FFI binding is CV-11.
-- **Supabase isn't connected yet.** The app doesn't use it until CV-10. The schema and SQL tests already work on their own.
-- **The C++ core works on its own** and is fully testable from the command line.
+- **The app runs on the real C++ core** through Dart FFI when `libchronovault` can be loaded (see [cloud.md](cloud.md#native-core-in-the-app-cv-11)). Otherwise it falls back to `MockCoreService`, an in-memory demo. Settings → Diagnostics shows which one is running.
+- **Supabase is live.** The production project `chronovault` has every migration and the `review-version` Edge Function. The app connects to it by default; turn that off with `--dart-define=CV_CLOUD=off`. Sign in from the Sync tab.
+- **The C++ core works on its own** and is fully testable from the command line (`cv` CLI, see [cli.md](cli.md)).
 
 ## 1. Prerequisites
 
