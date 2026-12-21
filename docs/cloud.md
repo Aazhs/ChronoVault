@@ -127,6 +127,20 @@ supabase functions deploy review-version --remote=mpnnkmdhvvijcvdvdehf --use-api
 supabase secrets set --remote=mpnnkmdhvvijcvdvdehf GEMINI_API_KEY=... --yes   # once
 ```
 
+### Native email confirmation links
+
+Native builds send email confirmation links to `chronovault://auth-callback`.
+The Android, iOS and macOS runners register that scheme, and
+`supabase_flutter` exchanges the callback for the authenticated session. Keep
+`chronovault://auth-callback` in the hosted project's Authentication URL
+Configuration under **Additional Redirect URLs**. A different scheme can be
+provided to the app with `CV_AUTH_REDIRECT_URI` and must be added to the same
+Supabase allowlist.
+
+The local `supabase/config.toml` already contains this callback. Existing
+confirmation emails keep their original redirect, so create a new confirmation
+email after changing the setting.
+
 `.github/workflows/supabase-deploy.yml` runs the same commands from GitHub (Actions → Deploy Supabase → Run workflow, on `main`). Its secrets (`SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD`, `SUPABASE_PROJECT_REF`) live in the `production` environment, which only the `main` branch can deploy from, so PR branches cannot read them. Rotate the access token in the Supabase dashboard and update it with `gh secret set SUPABASE_ACCESS_TOKEN --env production`.
 
 ## Verifying

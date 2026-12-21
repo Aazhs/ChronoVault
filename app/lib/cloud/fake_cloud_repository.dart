@@ -76,6 +76,7 @@ class FakeCloudRepository implements CloudRepository {
   Future<CloudUser?> signUp({
     required String email,
     required String password,
+    String? emailRedirectTo,
   }) async {
     server._check();
     if (server.passwords.containsKey(email)) {

@@ -20,7 +20,11 @@ abstract class CloudRepository {
 
   /// Returns the user when a session started right away, or null when the
   /// project requires email confirmation first.
-  Future<CloudUser?> signUp({required String email, required String password});
+  Future<CloudUser?> signUp({
+    required String email,
+    required String password,
+    String? emailRedirectTo,
+  });
 
   Future<void> signOut();
 

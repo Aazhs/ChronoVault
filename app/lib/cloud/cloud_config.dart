@@ -24,6 +24,15 @@ class CloudConfig {
   static const enabled =
       String.fromEnvironment('CV_CLOUD', defaultValue: 'on') != 'off';
 
+  /// Native auth callback used for email confirmation and password recovery.
+  /// Keep this in Supabase Authentication > URL Configuration as an allowed
+  /// redirect URL. It can be overridden for a branded production scheme with
+  /// `--dart-define=CV_AUTH_REDIRECT_URI=...`.
+  static const authRedirectUri = String.fromEnvironment(
+    'CV_AUTH_REDIRECT_URI',
+    defaultValue: 'chronovault://auth-callback',
+  );
+
   final String url;
   final String anonKey;
 

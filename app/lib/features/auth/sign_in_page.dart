@@ -1,8 +1,10 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/routes.dart';
+import '../../cloud/cloud_config.dart';
 import '../../cloud/cloud_models.dart';
 import '../../cloud/cloud_providers.dart';
 import '../../l10n/app_localizations.dart';
@@ -48,6 +50,7 @@ class _SignInPageState extends ConsumerState<SignInPage> {
         final user = await repo.signUp(
           email: _email.text,
           password: _password.text,
+          emailRedirectTo: kIsWeb ? null : CloudConfig.authRedirectUri,
         );
         if (user == null) {
           setState(() {

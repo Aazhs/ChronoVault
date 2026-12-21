@@ -76,8 +76,13 @@ class SupabaseCloudRepository implements CloudRepository {
   Future<CloudUser?> signUp({
     required String email,
     required String password,
+    String? emailRedirectTo,
   }) => _guard(() async {
-    final r = await client.auth.signUp(email: email.trim(), password: password);
+    final r = await client.auth.signUp(
+      email: email.trim(),
+      password: password,
+      emailRedirectTo: emailRedirectTo,
+    );
     return r.session == null ? null : _toUser(r.user);
   });
 
