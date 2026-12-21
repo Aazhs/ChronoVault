@@ -32,18 +32,19 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-Expect 15 test executables to pass.
+Expect 19 tests to pass: 18 test executables plus `cli_e2e`, which drives the real `cv` binary.
+The build also produces `build/bin/libchronovault` (the shared library Flutter loads) and
+`build/bin/cv` (CLI, see `docs/cli.md`).
 
 Useful variations:
 
 ```sh
 # Debug build with AddressSanitizer and UBSan (this is what caught the dangling-reference bugs)
-cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug \
-  -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DCV_SANITIZE=ON
 cmake --build build-asan -j && ctest --test-dir build-asan
 
 # Run only one module's tests
-ctest --test-dir build -R sync      # or ops / graph / snapshot / foundation
+ctest --test-dir build -R sync      # or ops / graph / snapshot / foundation / workspace / capi / cli
 
 # Build a single module
 cmake --build build --target cv_graph

@@ -147,4 +147,22 @@ if(NOT code STREQUAL "stack_underflow")
 endif()
 cv_run("${B}" 5 ARGS exec create ../escape.txt --text x)  # path_outside_workspace
 
+# ---- CV-14: editing recorded history on disk is detected -----------------------------------
+set(HIST "${A}/.chronovault/history.json")
+file(READ "${HIST}" original)
+string(FIND "${original}" "\"path\":\"README.md\"" at)
+if(at EQUAL -1)
+    message(FATAL_ERROR "expected README.md operation in ${HIST}")
+endif()
+string(REPLACE "\"path\":\"README.md\"" "\"path\":\"README.txt\"" tampered "${original}")
+file(WRITE "${HIST}" "${tampered}")
+cv_run("${A}" 6 OUT out ARGS --json verify)  # integrity_failure, refused at open
+string(JSON code GET "${out}" error code)
+if(NOT code STREQUAL "integrity_failure")
+    message(FATAL_ERROR "tampering not reported as integrity_failure: ${out}")
+endif()
+file(WRITE "${HIST}" "${original}")
+cv_run("${A}" 0 OUT out ARGS verify)
+expect_match("${out}" "hash chain intact" "verify after restoring the original history")
+
 message(STATUS "cli_e2e: all checks passed")

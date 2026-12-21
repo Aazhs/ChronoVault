@@ -1,5 +1,6 @@
 #include "chronovault/workspace/workspace.h"
 
+#include "chronovault/integrity.h"
 #include "chronovault/log.h"
 #include "chronovault/path_guard.h"
 #include "chronovault/sha256.h"
@@ -148,6 +149,45 @@ struct Workspace::Impl {
     fs::path journal_path() const { return opt.state_dir / "history.journal"; }
     fs::path stacks_path() const { return opt.state_dir / "stacks.json"; }
     fs::path manifests_dir() const { return opt.state_dir / "manifests"; }
+
+    /// Parent to record for an operation applied at the current head. The root
+    /// version exists only on clients, so per the contract the first operation
+    /// on it has parent_version_id = null (the server has no root row).
+    std::optional<std::string> parent_for_head() const {
+        const std::string& h = tree->head_version_id();
+        if (h == root_id) return std::nullopt;
+        return h;
+    }
+
+    /// Re-checks operation <-> version links and both hashes (CV-14).
+    Status verify_links(std::size_t* versions_out = nullptr, std::size_t* ops_out = nullptr) const {
+        const Json tree_json = tree->to_json();  // keep alive for the loop below
+        std::unordered_set<std::string> linked;
+        std::size_t versions = 0;
+        for (const auto& vj : tree_json["versions"]) {
+            auto ver = version_from_json(vj);
+            CV_RETURN_IF_ERROR(ver);
+            ++versions;
+            if (ver->parent_ids.empty()) continue;
+            if (!ver->operation_id) return err(ErrorCode::integrity_failure, "version " + ver->id + " has no operation");
+            auto it = ops.find(*ver->operation_id);
+            if (it == ops.end()) return err(ErrorCode::integrity_failure, "operation missing for version " + ver->id);
+            const Operation& op = it->second;
+            if (op.version_id != ver->id || op.lamport != ver->lamport ||
+                op.parent_version_id.value_or(root_id) != ver->parent_ids.front())
+                return err(ErrorCode::integrity_failure, "operation " + op.id + " does not match version " + ver->id);
+            if (!ver->operation_hash || operation_hash(op) != *ver->operation_hash)
+                return err(ErrorCode::integrity_failure, "operation " + op.id + " was modified after it was recorded");
+            if (op.version_hash && op.version_hash != ver->version_hash)
+                return err(ErrorCode::integrity_failure, "operation " + op.id + " carries a wrong version_hash");
+            linked.insert(op.id);
+        }
+        for (const auto& [id, op] : ops)
+            if (!linked.count(id)) return err(ErrorCode::integrity_failure, "operation " + id + " has no version");
+        if (versions_out) *versions_out = versions;
+        if (ops_out) *ops_out = ops.size();
+        return {};
+    }
 
     // ---- paths --------------------------------------------------------------
     Status guard_path(const std::string& canonical) const {
@@ -357,10 +397,13 @@ struct Workspace::Impl {
         nv.lamport = in.lamport;
         nv.created_at = in.created_at;
         nv.label = label_for(in, ops);
+        nv.operation_hash = operation_hash(in);
+        nv.expected_version_hash = in.version_hash;  // a remote claim must recompute exactly
         auto added = tree->add_version(nv);
         CV_RETURN_IF_ERROR(added);
 
         Operation op = in;
+        op.version_hash = added->version.version_hash;
         ops[op.id] = op;
         Status st = append_state({op}, {added->version});
         if (!st.ok()) {
@@ -468,7 +511,8 @@ Result<std::unique_ptr<Workspace>> Workspace::open(const WorkspaceOptions& in) {
         CV_RETURN_IF_ERROR(write_file_atomic(impl->checkpoint_path(), impl->checkpoint_json().dump(), o.fsync));
         CV_RETURN_IF_ERROR(write_file_atomic(impl->journal_path(), "", o.fsync));
     } else {
-        CV_RETURN_IF_ERROR(impl->load_history());
+        CV_RETURN_IF_ERROR(impl->load_history());  // includes VersionTree::verify_chain()
+        CV_RETURN_IF_ERROR(impl->verify_links());
     }
     CV_RETURN_IF_ERROR(impl->journal.open(impl->journal_path()));
     if (impl->tree->root_id() != impl->root_id)
@@ -508,7 +552,7 @@ Result<std::unique_ptr<Workspace>> Workspace::open(const WorkspaceOptions& in) {
     // Operation engine wired to the graph, the shared Lamport clock and the queue.
     HistoryHooks hooks;
     Impl* ip = &I;
-    hooks.head_version = [ip]() -> std::optional<std::string> { return ip->tree->head_version_id(); };
+    hooks.head_version = [ip]() -> std::optional<std::string> { return ip->parent_for_head(); };
     hooks.next_lamport = [ip]() { return ip->lamport->tick(); };
     hooks.on_applied = [ip](const Operation& op) { return ip->commit(op, /*local=*/true); };
     hooks.content_hash_at = [ip](const std::string& version_id,
@@ -543,7 +587,7 @@ Result<std::unique_ptr<Workspace>> Workspace::open(const WorkspaceOptions& in) {
             op.device_id = o.device_id;
             op.kind = OperationKind::create;
             op.path = f.path;
-            op.parent_version_id = I.tree->head_version_id();
+            op.parent_version_id = I.parent_for_head();
             op.version_id = new_id();
             op.after_hash = *hash;
             op.lamport = I.lamport->tick();
@@ -857,7 +901,9 @@ Result<sync::ImportResult> Workspace::sync_import(std::vector<Operation> ops) {
 
 bool Workspace::has_version(const std::string& version_id) const { return impl_->tree->has_version(version_id); }
 
-std::optional<std::string> Workspace::head_version() const { return impl_->tree->head_version_id(); }
+// "Empty history" for the sync engine = only the implicit root, so a remote
+// first operation (parent null) fast-forwards a device still at the root.
+std::optional<std::string> Workspace::head_version() const { return impl_->parent_for_head(); }
 
 Status Workspace::apply_remote(const Operation& op) {
     Impl& I = *impl_;
@@ -915,6 +961,8 @@ Result<Branch> Workspace::create_conflict_branch(const std::string& base_in, con
     std::string expect_parent = base;
     std::uint64_t last_lamport = bv->lamport;
     std::unordered_set<std::string> new_ids;
+    std::vector<std::string> hashes;  // version_hash per chain element (CV-14)
+    std::string parent_hash = *bv->version_hash;
     for (const auto& op : chain) {
         std::string parent = op.parent_version_id.value_or(I.root_id);
         if (&op == &chain.front() && !op.parent_version_id) parent = base;
@@ -927,6 +975,16 @@ Result<Branch> Workspace::create_conflict_branch(const std::string& base_in, con
             auto canon = normalize_relative_path(*p);
             if (!canon.ok() || *canon != *p) return err(ErrorCode::integrity_failure, "remote operation has an invalid path");
         }
+        Version probe;
+        probe.id = op.version_id;
+        probe.lamport = op.lamport;
+        probe.operation_id = op.id;
+        probe.operation_hash = operation_hash(op);
+        std::string vh = compute_version_hash(probe, {parent_hash});
+        if (op.version_hash && *op.version_hash != vh)
+            return err(ErrorCode::integrity_failure, "remote operation " + op.id + " does not match its version_hash");
+        hashes.push_back(vh);
+        parent_hash = vh;
         expect_parent = op.version_id;
         last_lamport = op.lamport;
     }
@@ -938,8 +996,10 @@ Result<Branch> Workspace::create_conflict_branch(const std::string& base_in, con
     CV_RETURN_IF_ERROR(branch);
 
     std::vector<Version> versions;
+    std::vector<Operation> stored;
     std::string parent = base;
-    for (const auto& op : chain) {
+    for (std::size_t k = 0; k < chain.size(); ++k) {
+        const Operation& op = chain[k];
         Version v;
         v.id = op.version_id;
         v.parent_ids = {parent};
@@ -948,16 +1008,21 @@ Result<Branch> Workspace::create_conflict_branch(const std::string& base_in, con
         v.label = label_for(op, I.ops);
         v.lamport = op.lamport;
         v.created_at = op.created_at;
+        v.operation_hash = operation_hash(op);
+        v.version_hash = hashes[k];
         auto r = I.tree->import_version(v);
         if (!r.ok()) {
             I.reload_after_failure();
             return r.error();
         }
         versions.push_back(*I.tree->find_version(v.id));
-        I.ops[op.id] = op;
+        Operation rec = op;
+        rec.version_hash = hashes[k];
+        I.ops[op.id] = rec;
+        stored.push_back(std::move(rec));
         parent = op.version_id;
     }
-    Status st = I.append_state(chain, versions);
+    Status st = I.append_state(stored, versions);
     if (!st.ok()) {
         I.reload_after_failure();
         return st.error();
@@ -997,28 +1062,9 @@ std::size_t Workspace::version_count() const {
 Result<VerifyReport> Workspace::verify() const {
     std::lock_guard lock(impl_->mu);
     const Impl& I = *impl_;
-    CV_RETURN_IF_ERROR(I.tree->validate());
+    CV_RETURN_IF_ERROR(I.tree->validate());  // structure + VersionTree::verify_chain()
     VerifyReport rep;
-    std::unordered_set<std::string> linked;
-    const Json tree_json = I.tree->to_json();  // keep alive: range-for over a temporary's member dangles
-    for (const auto& v : tree_json["versions"]) {
-        auto ver = version_from_json(v);
-        CV_RETURN_IF_ERROR(ver);
-        ++rep.versions;
-        if (ver->parent_ids.empty()) continue;
-        if (!ver->operation_id) return err(ErrorCode::integrity_failure, "version " + ver->id + " has no operation");
-        auto it = I.ops.find(*ver->operation_id);
-        if (it == I.ops.end()) return err(ErrorCode::integrity_failure, "operation missing for version " + ver->id);
-        const Operation& op = it->second;
-        if (op.version_id != ver->id || op.lamport != ver->lamport ||
-            op.parent_version_id.value_or(I.root_id) != ver->parent_ids.front())
-            return err(ErrorCode::integrity_failure, "operation " + op.id + " does not match version " + ver->id);
-        linked.insert(op.id);
-    }
-    for (const auto& [id, op] : I.ops) {
-        if (!linked.count(id)) return err(ErrorCode::integrity_failure, "operation " + id + " has no version");
-        ++rep.operations;
-    }
+    CV_RETURN_IF_ERROR(I.verify_links(&rep.versions, &rep.operations));
     return rep;
 }
 

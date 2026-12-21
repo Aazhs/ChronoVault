@@ -1,5 +1,6 @@
 // Workspace (CV-06): ops + graph + snapshot + sync wired together on a real
 // directory, with persistence across reopen.
+#include "chronovault/integrity.h"
 #include "chronovault/sha256.h"
 #include "chronovault/workspace/workspace.h"
 #include "test_harness.h"
@@ -8,6 +9,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <sstream>
 
 using namespace chronovault;
@@ -143,7 +145,9 @@ CV_TEST(operations_create_linked_versions_and_queue_for_sync) {
     auto root = a.ws->head_version_id();
     auto c = a.ws->execute(req(OperationKind::create, "a.txt", "one"));
     CV_REQUIRE(c.ok());
-    CV_CHECK(c->parent_version_id == std::optional<std::string>(root));
+    // Contract: the first operation of a workspace has a null parent (the root is client-only).
+    CV_CHECK(!c->parent_version_id.has_value());
+    CV_CHECK_EQ(a.ws->history_json()["versions"][1]["parent_ids"][0].get<std::string>(), root);
     CV_CHECK_EQ(a.ws->head_version_id(), c->version_id);
     auto e = a.ws->execute(req(OperationKind::edit, "a.txt", "two"));
     CV_REQUIRE(e.ok());
@@ -474,6 +478,114 @@ CV_TEST(undo_after_external_change_is_a_conflict) {
     write_file(a.root() / "a.txt", "external");
     CV_CHECK(a.ws->undo().code() == ErrorCode::conflict);
     CV_CHECK_EQ(a.file("a.txt"), std::string("external"));
+}
+
+// ---- CV-14 tamper-evident history --------------------------------------------
+
+namespace {
+/// Rewrites the history checkpoint with `edit` applied (models on-disk tampering).
+void tamper_checkpoint(const Device& d, const std::function<void(Json&)>& edit) {
+    auto p = d.root() / ".chronovault" / "history.json";
+    Json j = Json::parse(read_file(p));
+    edit(j);
+    std::ofstream(p, std::ios::binary | std::ios::trunc) << j.dump();
+}
+}  // namespace
+
+CV_TEST(operations_and_versions_carry_hashes) {
+    Device a;
+    CV_REQUIRE(a.open().ok());
+    auto op = a.ws->execute(req(OperationKind::create, "a.txt", "one"));
+    CV_REQUIRE(op.ok());
+    CV_REQUIRE(op->version_hash.has_value());
+    auto hist = a.ws->history_json();
+    for (const auto& v : hist["versions"]) {
+        CV_CHECK(v.contains("version_hash"));
+        if (!v["parent_ids"].empty()) CV_CHECK(v.contains("operation_hash"));
+    }
+    CV_CHECK_EQ(hist["versions"][1]["version_hash"].get<std::string>(), *op->version_hash);
+    CV_CHECK_EQ(hist["versions"][1]["operation_hash"].get<std::string>(), operation_hash(*op));
+    // The queued (to be pushed) record carries the claim too.
+    CV_CHECK(a.ws->sync_pending().front().operation.version_hash == op->version_hash);
+    auto rep = a.ws->verify();
+    CV_REQUIRE(rep.ok());
+    CV_CHECK_EQ(rep->versions, std::size_t{2});
+    CV_CHECK_EQ(rep->operations, std::size_t{1});
+}
+
+CV_TEST(devices_compute_identical_hashes) {
+    Device a(kDevA), b(kDevB);
+    CV_REQUIRE(a.open().ok());
+    CV_REQUIRE(b.open().ok());
+    CV_CHECK_EQ(a.ws->history_json()["versions"][0]["version_hash"], b.ws->history_json()["versions"][0]["version_hash"]);
+    CV_REQUIRE(a.ws->execute(req(OperationKind::create, "a.txt", "x")).ok());
+    CV_REQUIRE(a.ws->execute(req(OperationKind::edit, "a.txt", "y")).ok());
+    std::vector<Operation> ops;
+    for (const auto& q : a.ws->sync_pending()) ops.push_back(q.operation);
+    CV_REQUIRE(b.ws->sync_import(ops).ok());
+    // Same ids and hashes on both devices (the root's created_at is local and not hashed).
+    auto chain = [](const Json& hist) {
+        std::vector<std::pair<std::string, std::string>> out;
+        for (const auto& v : hist["versions"]) out.emplace_back(v["id"], v["version_hash"]);
+        return out;
+    };
+    CV_CHECK(chain(b.ws->history_json()) == chain(a.ws->history_json()));
+    CV_CHECK(b.ws->verify().ok());
+}
+
+CV_TEST(tampered_operation_is_detected_on_open) {
+    Device a;
+    CV_REQUIRE(a.open().ok());
+    CV_REQUIRE(a.ws->execute(req(OperationKind::create, "a.txt", "one")).ok());
+    CV_REQUIRE(a.ws->execute(req(OperationKind::edit, "a.txt", "two")).ok());
+    a.close();
+    tamper_checkpoint(a, [](Json& j) { j["operations"][0]["path"] = "innocent.txt"; });
+    auto st = a.open();
+    CV_CHECK(st.code() == ErrorCode::integrity_failure);
+    CV_CHECK(st.message().find("modified") != std::string::npos);
+}
+
+CV_TEST(tampered_version_link_or_hash_is_detected_on_open) {
+    Device a;
+    CV_REQUIRE(a.open().ok());
+    CV_REQUIRE(a.ws->execute(req(OperationKind::create, "a.txt", "one")).ok());
+    CV_REQUIRE(a.ws->execute(req(OperationKind::edit, "a.txt", "two")).ok());
+    a.close();
+    tamper_checkpoint(a, [](Json& j) {
+        auto& v = j["tree"]["versions"][2];
+        v["lamport"] = v["lamport"].get<std::uint64_t>() + 5;  // rewrite history
+    });
+    CV_CHECK(a.open().code() == ErrorCode::integrity_failure);
+}
+
+CV_TEST(forged_remote_claims_are_rejected_without_side_effects) {
+    Device a(kDevA), b(kDevB);
+    CV_REQUIRE(a.open().ok());
+    CV_REQUIRE(b.open().ok());
+    CV_REQUIRE(a.ws->execute(req(OperationKind::create, "a.txt", "x")).ok());
+    std::vector<Operation> ops;
+    for (const auto& q : a.ws->sync_pending()) ops.push_back(q.operation);
+
+    // Fast-forward path: the op's content was altered in transit, claim kept.
+    auto forged = ops;
+    forged[0].path = "evil.txt";
+    auto before = b.ws->history_json();
+    CV_CHECK(b.ws->sync_import(forged).code() == ErrorCode::integrity_failure);
+    CV_CHECK_EQ(b.ws->history_json(), before);
+
+    // Conflict path: B diverged first, then receives a forged chain.
+    Device c(kDevB), d(kDevA);
+    CV_REQUIRE(c.open().ok());
+    CV_REQUIRE(d.open().ok());
+    CV_REQUIRE(c.ws->execute(req(OperationKind::create, "c.txt", "c")).ok());
+    CV_REQUIRE(d.ws->execute(req(OperationKind::create, "d.txt", "d")).ok());
+    std::vector<Operation> dops;
+    for (const auto& q : d.ws->sync_pending()) dops.push_back(q.operation);
+    dops[0].after_hash = content_hash(std::string("not what was written"));
+    auto before_c = c.ws->history_json();
+    CV_CHECK(c.ws->sync_import(dops).code() == ErrorCode::integrity_failure);
+    CV_CHECK_EQ(c.ws->history_json(), before_c);
+    CV_CHECK(c.ws->verify().ok());
 }
 
 CV_TEST_MAIN()

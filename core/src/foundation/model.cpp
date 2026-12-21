@@ -212,6 +212,7 @@ Json to_json(const Operation& op) {
     put_nullable(j, "after_hash", op.after_hash);
     put_opt(j, "restore_from_version_id", op.restore_from_version_id);
     put_opt(j, "reverts_operation_id", op.reverts_operation_id);
+    put_opt(j, "version_hash", op.version_hash);
     return j;
 }
 
@@ -224,6 +225,8 @@ Json to_json(const Version& v) {
            {"created_at", v.created_at}};
     put_nullable(j, "operation_id", v.operation_id);
     put_nullable(j, "manifest_id", v.manifest_id);
+    put_opt(j, "operation_hash", v.operation_hash);
+    put_opt(j, "version_hash", v.version_hash);
     return j;
 }
 
@@ -306,6 +309,7 @@ Result<Operation> operation_from_json(const Json& j) {
     CV_TAKE(lamport, req_u64(j, "lamport"));
     CV_TAKE(created_at, req_str(j, "created_at"));
     CV_TAKE(idempotency_key, req_str(j, "idempotency_key"));
+    CV_TAKE(version_hash, opt_hash(j, "version_hash"));
 #undef CV_TAKE
     if (op.lamport == 0) return bad("lamport must be >= 1");
     return op;
@@ -341,6 +345,12 @@ Result<Version> version_from_json(const Json& j) {
     auto ts = req_str(j, "created_at");
     CV_RETURN_IF_ERROR(ts);
     v.created_at = *ts;
+    auto oh = opt_hash(j, "operation_hash");
+    CV_RETURN_IF_ERROR(oh);
+    v.operation_hash = *oh;
+    auto vh = opt_hash(j, "version_hash");
+    CV_RETURN_IF_ERROR(vh);
+    v.version_hash = *vh;
     return v;
 }
 

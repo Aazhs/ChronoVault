@@ -24,8 +24,14 @@ The ops engine and the sync engine share one `sync::LamportClock`, persisted in 
   version-8 UUID), and the main branch id is derived the same way. Every device of a workspace
   therefore shares the same root, so their histories can link up. With random roots, remote
   operations would never find their parent.
+- The root is client-only. Following the contract, an operation applied at the root has
+  `parent_version_id: null` (the server has no root row). The workspace maps null back to the derived
+  root. For the sync engine, "empty history" therefore means "head is the root", so another device's
+  first operation fast-forwards a device that is still at the root.
 - When a state dir is new, the files already in the folder are recorded as `create` operations on
   top of the root. They become ordinary, syncable history. They are not put on the undo stack.
+- Every version is hashed into a tamper-evident chain (CV-14, `docs/core/integrity.md`). Opening a
+  workspace re-verifies the chain and every operation link.
 
 ## Version = operation
 
@@ -60,8 +66,9 @@ manifests/<id>.json snapshots taken with cv_snapshot
 - Every `checkpoint_every` records (default 256), and on close, the full state is written to
   `history.json` (temp file + rename) and the journal is restarted. Replay skips versions it has
   already seen, so a crash between those two steps is harmless.
-- On open, a torn last line (no `\n`) is dropped and truncated. Any other unreadable line is
-  `integrity_failure`: the workspace refuses to open rather than silently losing history.
+- On open, a torn last line (no `\n`) is dropped and truncated. Any other unreadable line, and
+  any broken hash or operation link, is `integrity_failure`: the workspace refuses to open rather
+  than silently losing or trusting altered history.
 - If a journal write fails, the in-memory history is reloaded from disk, so memory and disk
   never disagree.
 - Own operations above `queue_watermark` are re-queued on open. That covers a crash between the
@@ -81,7 +88,7 @@ manifests/<id>.json snapshots taken with cv_snapshot
 | `cv_branch_create` | Creates the branch at `from_version_id` (or head). It does **not** switch to it. |
 | `cv_workspace_info` *(new)* | Ids, paths, root, head, current branch, counts. |
 | `cv_engine_open_workspace` *(new)* | Open with an explicit `workspace_id`; returns WorkspaceInfo or an error JSON. |
-| `cv_verify` *(new, CV-14)* | Re-checks the whole history. |
+| `cv_verify` *(new, CV-14)* | Re-checks the graph, every operation link and the hash chain. |
 
 The state dir may live inside the workspace (the CLI uses `<root>/.chronovault`). Its top-level
 name is then left out of scans, and any operation path inside it is `path_outside_workspace`.
