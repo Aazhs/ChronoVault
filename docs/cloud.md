@@ -95,7 +95,7 @@ supabase functions deploy review-version --remote=mpnnkmdhvvijcvdvdehf --use-api
 supabase secrets set --remote=mpnnkmdhvvijcvdvdehf GEMINI_API_KEY=... --yes   # once
 ```
 
-`.github/workflows/supabase-deploy.yml` runs the same commands manually from GitHub, using repository secrets.
+`.github/workflows/supabase-deploy.yml` runs the same commands from GitHub (Actions → Deploy Supabase → Run workflow, on `main`). Its secrets (`SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD`, `SUPABASE_PROJECT_REF`) live in the `production` environment, which only the `main` branch can deploy from, so PR branches cannot read them. Rotate the access token in the Supabase dashboard and update it with `gh secret set SUPABASE_ACCESS_TOKEN --env production`.
 
 ## Verifying
 
