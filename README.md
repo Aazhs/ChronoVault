@@ -17,7 +17,7 @@ ChronoVault also includes planned **AI Version Review**, which explains what cha
 
 ## Repository status
 
-The first parallel batch is implemented. That covers the C++ core foundation, operation engine, version graph, snapshots and offline sync, plus the Flutter shell and the Supabase schema. See [tasks.md](tasks.md) for status and verification commands, and [ARCHITECTURE.md](ARCHITECTURE.md) and [AI_CONTEXT.md](AI_CONTEXT.md) before implementing features.
+The first parallel batch is implemented. That covers the C++ core foundation, operation engine, version graph, snapshots and offline sync, plus the Flutter shell and the Supabase schema. To set up, build and run everything, see [docs/getting-started.md](docs/getting-started.md). See [tasks.md](tasks.md) for status and verification commands, and [ARCHITECTURE.md](ARCHITECTURE.md) and [AI_CONTEXT.md](AI_CONTEXT.md) before implementing features.
 
 - `core/`: C++20 core (`cmake -S . -B build && cmake --build build && ctest --test-dir build`)
 - `contracts/`: frozen JSON and ABI contracts

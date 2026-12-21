@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -40,6 +41,8 @@ final workspacePickerProvider = Provider<WorkspacePicker>(
 final stateDirResolverProvider =
     Provider<Future<String> Function(String workspaceRoot)>((ref) {
       return (workspaceRoot) async {
+        // No filesystem on the web preview target (mock core only).
+        if (kIsWeb) return '/web-demo/state';
         Directory base;
         try {
           base = await getApplicationSupportDirectory();
