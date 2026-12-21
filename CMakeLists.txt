@@ -3,11 +3,64 @@ project(chronovault_core VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-add_library(chronovault_core STATIC
-    core/src/chronovault.cpp
-)
-target_include_directories(chronovault_core PUBLIC core/include)
+option(CV_BUILD_TESTS "Build ChronoVault core tests" ON)
+option(CV_BUILD_BENCHMARKS "Build ChronoVault benchmarks" ON)
+option(CV_WARNINGS_AS_ERRORS "Treat warnings as errors" OFF)
 
 enable_testing()
+
+# Shared compile settings for every core module.
+add_library(cv_options INTERFACE)
+if(MSVC)
+    target_compile_options(cv_options INTERFACE /W4 /permissive-)
+    if(CV_WARNINGS_AS_ERRORS)
+        target_compile_options(cv_options INTERFACE /WX)
+    endif()
+else()
+    target_compile_options(cv_options INTERFACE -Wall -Wextra -Wpedantic)
+    if(CV_WARNINGS_AS_ERRORS)
+        target_compile_options(cv_options INTERFACE -Werror)
+    endif()
+endif()
+
+# Vendored header-only JSON (nlohmann/json 3.11.3, MIT).
+add_library(cv_json INTERFACE)
+target_include_directories(cv_json SYSTEM INTERFACE core/third_party)
+
+# Test harness include path.
+add_library(cv_test_harness INTERFACE)
+target_include_directories(cv_test_harness INTERFACE core/tests)
+
+# Registers a test executable: cv_add_test(name SOURCES ... LIBS ...)
+function(cv_add_test name)
+    if(NOT CV_BUILD_TESTS)
+        return()
+    endif()
+    cmake_parse_arguments(T "" "" "SOURCES;LIBS" ${ARGN})
+    add_executable(${name} ${T_SOURCES})
+    target_link_libraries(${name} PRIVATE ${T_LIBS} cv_test_harness cv_options)
+    add_test(NAME ${name} COMMAND ${name})
+endfunction()
+
+# ---- Modules -------------------------------------------------------------
+# Each module owns core/src/<module>/CMakeLists.txt and defines target cv_<module>.
+# Dependency order: foundation -> ops, graph, snapshot -> sync -> capi.
+add_subdirectory(core/src/foundation)
+foreach(module ops graph snapshot sync capi bench)
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/core/src/${module}/CMakeLists.txt)
+        add_subdirectory(core/src/${module})
+    endif()
+endforeach()
+
+# Backwards-compatible aggregate target.
+add_library(chronovault_core INTERFACE)
+target_link_libraries(chronovault_core INTERFACE cv_foundation)
+foreach(module ops graph snapshot sync)
+    if(TARGET cv_${module})
+        target_link_libraries(chronovault_core INTERFACE cv_${module})
+    endif()
+endforeach()
