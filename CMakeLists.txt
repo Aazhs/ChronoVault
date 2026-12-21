@@ -6,6 +6,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+# Everything is hidden unless marked CV_API, so libchronovault exports exactly
+# the C ABI (no C++ symbols leak into the FFI surface).
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 
 option(CV_BUILD_TESTS "Build ChronoVault core tests" ON)
 option(CV_BUILD_BENCHMARKS "Build ChronoVault benchmarks" ON)

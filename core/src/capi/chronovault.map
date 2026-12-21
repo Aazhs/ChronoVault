@@ -1,0 +1,7 @@
+/* ELF export list for libchronovault (Linux, Android): the C ABI only. */
+{
+  global:
+    cv_*;
+  local:
+    *;
+};
