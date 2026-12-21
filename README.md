@@ -17,7 +17,13 @@ ChronoVault also includes planned **AI Version Review**, which explains what cha
 
 ## Repository status
 
-This repository contains the initial architecture and development plan. See [tasks.md](tasks.md), [ARCHITECTURE.md](ARCHITECTURE.md), and [AI_CONTEXT.md](AI_CONTEXT.md) before implementing features.
+The first parallel batch is implemented. That covers the C++ core foundation, operation engine, version graph, snapshots and offline sync, plus the Flutter shell and the Supabase schema. See [tasks.md](tasks.md) for status and verification commands, and [ARCHITECTURE.md](ARCHITECTURE.md) and [AI_CONTEXT.md](AI_CONTEXT.md) before implementing features.
+
+- `core/`: C++20 core (`cmake -S . -B build && cmake --build build && ctest --test-dir build`)
+- `contracts/`: frozen JSON and ABI contracts
+- `app/`: Flutter application (`flutter test`)
+- `supabase/`: migrations, RLS and SQL tests
+- `docs/`: module documentation
 
 ## License
 

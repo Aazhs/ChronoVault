@@ -2,6 +2,42 @@
 
 The plan is designed for two developers working simultaneously. Each workstream has a clear contract so neither person needs to wait for unfinished UI or backend code.
 
+## Status (2026-12-21)
+
+| Task | Status | Where | Verification |
+|------|--------|-------|--------------|
+| M1 Contract freeze | ✅ Done | `contracts/`, `core/include/chronovault/chronovault_c.h` | Fixture round-trip tests (C++ and Dart) |
+| CV-01 Core foundation | ✅ Done | `core/src/foundation`, `core/include/chronovault/*.h` | `test_foundation*` |
+| CV-02 Operation engine | ✅ Done | `core/src/ops`, `docs/core/ops.md` | `test_ops_*` |
+| CV-03 Version graph | ✅ Done | `core/src/graph`, `docs/core/graph.md` | `test_graph_*` (includes 100k-version perf) |
+| CV-04 Snapshot and integrity | ✅ Done | `core/src/snapshot`, `docs/core/snapshot.md` | `test_snapshot_*` |
+| CV-05 Offline sync engine | ✅ Done | `core/src/sync`, `docs/core/sync.md` | `test_sync_*` (two-device conflict simulation) |
+| CV-06 Native packaging and performance | ⏳ Not started | — | Next: C ABI implementation wiring ops+graph+snapshot+sync, benchmarks |
+| CV-07 Flutter shell | ✅ Done | `app/`, `docs/app.md` | `flutter analyze` clean, `flutter test` 43 passing |
+| CV-08 Main user experience | ⏳ Not started | `app/lib/features/*` placeholders exist | — |
+| CV-09 Supabase foundation | ✅ Done | `supabase/`, `docs/supabase.md` | `supabase/tests/run_local.sh`: 7/7 SQL suites |
+| CV-10 Auth and device sync UX | ⏳ Not started | — | — |
+| CV-11 FFI integration | ⏳ Not started | `CoreService` interface + mock ready | Depends on CV-06 C ABI implementation |
+| CV-12 Product hardening | ⏳ Not started | — | — |
+| CV-13 AI Version Review | ⏳ Not started | `version_reviews` table exists (CV-09) | — |
+| M2–M4 | ⏳ Pending | — | — |
+
+**How to verify:**
+
+- C++ core: `cmake -S . -B build -DCV_WARNINGS_AS_ERRORS=ON && cmake --build build -j && ctest --test-dir build`. 15 test executables also pass under ASan and UBSan.
+- Flutter: `cd app && flutter analyze && flutter test`
+- SQL: `CV_START_TEMP_CLUSTER=1 bash supabase/tests/run_local.sh`
+
+**Known follow-ups from the first batch** (pick up with CV-06 and CV-11):
+
+- **Wire the engine.** `ops::HistoryHooks` (head version, lamport, `on_applied`, `content_hash_at`) and `sync::IHistorySink` need to be connected to `graph::VersionTree`. Share one `sync::LamportClock` between ops and sync.
+- **Large files.** `IWorkspaceFs` has no streaming read or write, so whole files are loaded into memory. Add streaming before supporting very large files.
+- **Garbage collection.** `IContentStore` has no delete or list, so there is no GC for orphaned chunks.
+- **Encryption.** Only `NullCipher` and the test-only `XorTestCipher` exist. Production needs a platform AEAD.
+- **Diff and branch metadata.** Diff hunks may contain git-style `\ No newline at end of file` lines, so the UI must tolerate them. Branch archival is persisted as `archived_branch_ids` in the tree JSON. The schema has no field for it yet.
+- **Contract additions.** Supabase `push_operations` accepts optional `branch_id`, `label` and `manifest_id`, and `pull_operations` returns `branch_id`. These are additive. Real-Supabase-only behaviour still needs checking: Storage keys containing `:`, Realtime, PostgREST `"limit"` argument, service-role bypass.
+- **Flutter.** `CoreService` adds `listFiles` and `readFile`, which are not in the C ABI. The real adapter implements them with `dart:io`. The Android folder picker path needs a device check on Android 11 and later.
+
 ## Working agreement
 
 - Developer 1 owns the C++ core and public interfaces.

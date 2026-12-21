@@ -31,3 +31,5 @@ coverage/
 *.mobileprovision
 *.keystore
 key.properties
+/compile_commands.json
+build-*/

@@ -1,0 +1,203 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chronovault.dev/contracts/operation.schema.json",
+  "title": "ChronoVault core JSON contract (M1, version 1)",
+  "description": "Shapes exchanged across the C ABI and stored/synced via Supabase. Field names are snake_case. IDs are lowercase canonical UUID strings. Timestamps are RFC 3339 UTC with millisecond precision (e.g. 2026-01-02T03:04:05.678Z). Content hashes are 'sha256:<64 hex>'. Paths are canonical workspace-relative POSIX paths. Unknown fields must be ignored by readers (forward compatibility).",
+  "$defs": {
+    "Uuid": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+    "ContentHash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "Timestamp": { "type": "string", "format": "date-time" },
+    "RelPath": { "type": "string", "minLength": 1 },
+    "OperationKind": { "enum": ["create", "edit", "rename", "move", "delete", "restore"] },
+
+    "OperationRequest": {
+      "description": "What the UI asks the core to do (cv_execute input).",
+      "type": "object",
+      "required": ["kind", "path"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/OperationKind" },
+        "path": { "$ref": "#/$defs/RelPath" },
+        "new_path": { "$ref": "#/$defs/RelPath", "description": "Required for rename/move." },
+        "content_base64": { "type": "string", "description": "Required for create/edit." },
+        "restore_from_version_id": { "$ref": "#/$defs/Uuid", "description": "Required for restore." }
+      }
+    },
+
+    "Operation": {
+      "description": "An applied, immutable operation. Every mutation (including undo/redo, which are recorded as concrete inverse operations with reverts_operation_id set) produces one Operation and one Version.",
+      "type": "object",
+      "required": ["id", "workspace_id", "device_id", "kind", "path", "version_id", "lamport", "created_at", "idempotency_key"],
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "workspace_id": { "$ref": "#/$defs/Uuid" },
+        "device_id": { "$ref": "#/$defs/Uuid" },
+        "kind": { "$ref": "#/$defs/OperationKind" },
+        "path": { "$ref": "#/$defs/RelPath" },
+        "new_path": { "$ref": "#/$defs/RelPath" },
+        "parent_version_id": { "oneOf": [{ "$ref": "#/$defs/Uuid" }, { "type": "null" }], "description": "Version the operation was applied on top of; null only for the first operation of a workspace." },
+        "version_id": { "$ref": "#/$defs/Uuid", "description": "Version created by applying this operation." },
+        "before_hash": { "oneOf": [{ "$ref": "#/$defs/ContentHash" }, { "type": "null" }], "description": "Content hash of `path` before the operation (null if it did not exist)." },
+        "after_hash": { "oneOf": [{ "$ref": "#/$defs/ContentHash" }, { "type": "null" }], "description": "Content hash of the resulting file (null after delete)." },
+        "restore_from_version_id": { "$ref": "#/$defs/Uuid" },
+        "reverts_operation_id": { "$ref": "#/$defs/Uuid", "description": "Set when this operation is the inverse produced by undo (or the re-application produced by redo)." },
+        "lamport": { "type": "integer", "minimum": 1 },
+        "created_at": { "$ref": "#/$defs/Timestamp" },
+        "idempotency_key": { "type": "string", "description": "<device_id>:<lamport>. Server rejects duplicates." }
+      }
+    },
+
+    "OperationSummary": {
+      "type": "object",
+      "required": ["id", "kind", "path", "created_at"],
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "kind": { "$ref": "#/$defs/OperationKind" },
+        "path": { "$ref": "#/$defs/RelPath" },
+        "new_path": { "$ref": "#/$defs/RelPath" },
+        "created_at": { "$ref": "#/$defs/Timestamp" }
+      }
+    },
+
+    "StackState": {
+      "description": "Undo/redo stacks, top of stack first.",
+      "type": "object",
+      "required": ["undo", "redo", "can_undo", "can_redo"],
+      "properties": {
+        "undo": { "type": "array", "items": { "$ref": "#/$defs/OperationSummary" } },
+        "redo": { "type": "array", "items": { "$ref": "#/$defs/OperationSummary" } },
+        "can_undo": { "type": "boolean" },
+        "can_redo": { "type": "boolean" }
+      }
+    },
+
+    "Version": {
+      "type": "object",
+      "required": ["id", "parent_ids", "branch_id", "created_at", "lamport"],
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "parent_ids": { "type": "array", "items": { "$ref": "#/$defs/Uuid" }, "maxItems": 2, "description": "Empty for the root version." },
+        "branch_id": { "$ref": "#/$defs/Uuid" },
+        "operation_id": { "oneOf": [{ "$ref": "#/$defs/Uuid" }, { "type": "null" }] },
+        "manifest_id": { "oneOf": [{ "$ref": "#/$defs/Uuid" }, { "type": "null" }] },
+        "label": { "type": "string" },
+        "lamport": { "type": "integer", "minimum": 0 },
+        "created_at": { "$ref": "#/$defs/Timestamp" }
+      }
+    },
+
+    "Branch": {
+      "type": "object",
+      "required": ["id", "name", "head_version_id", "created_at", "origin"],
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "head_version_id": { "$ref": "#/$defs/Uuid" },
+        "base_version_id": { "oneOf": [{ "$ref": "#/$defs/Uuid" }, { "type": "null" }] },
+        "origin": { "enum": ["main", "user", "conflict"] },
+        "created_at": { "$ref": "#/$defs/Timestamp" }
+      }
+    },
+
+    "FileChange": {
+      "type": "object",
+      "required": ["path", "status"],
+      "properties": {
+        "path": { "$ref": "#/$defs/RelPath" },
+        "old_path": { "$ref": "#/$defs/RelPath" },
+        "status": { "enum": ["added", "removed", "modified", "renamed", "unchanged"] },
+        "old_hash": { "oneOf": [{ "$ref": "#/$defs/ContentHash" }, { "type": "null" }] },
+        "new_hash": { "oneOf": [{ "$ref": "#/$defs/ContentHash" }, { "type": "null" }] },
+        "is_binary": { "type": "boolean" },
+        "hunks": {
+          "description": "Deterministic line diff (absent for binary or unchanged files). This is the authoritative record; AI review consumes it.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["old_start", "old_lines", "new_start", "new_lines", "lines"],
+            "properties": {
+              "old_start": { "type": "integer" },
+              "old_lines": { "type": "integer" },
+              "new_start": { "type": "integer" },
+              "new_lines": { "type": "integer" },
+              "lines": { "type": "array", "items": { "type": "string", "description": "Prefixed with ' ', '+' or '-'." } }
+            }
+          }
+        }
+      }
+    },
+
+    "VersionComparison": {
+      "type": "object",
+      "required": ["from_version_id", "to_version_id", "files"],
+      "properties": {
+        "from_version_id": { "$ref": "#/$defs/Uuid" },
+        "to_version_id": { "$ref": "#/$defs/Uuid" },
+        "common_ancestor_id": { "oneOf": [{ "$ref": "#/$defs/Uuid" }, { "type": "null" }] },
+        "files": { "type": "array", "items": { "$ref": "#/$defs/FileChange" } }
+      }
+    },
+
+    "ManifestEntry": {
+      "type": "object",
+      "required": ["path", "size", "hash", "chunks"],
+      "properties": {
+        "path": { "$ref": "#/$defs/RelPath" },
+        "size": { "type": "integer", "minimum": 0 },
+        "hash": { "$ref": "#/$defs/ContentHash", "description": "Hash of the whole file." },
+        "chunks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["hash", "offset", "size"],
+            "properties": {
+              "hash": { "$ref": "#/$defs/ContentHash" },
+              "offset": { "type": "integer", "minimum": 0 },
+              "size": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+
+    "SnapshotManifest": {
+      "type": "object",
+      "required": ["id", "workspace_id", "created_at", "entries", "total_size", "manifest_hash"],
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "workspace_id": { "$ref": "#/$defs/Uuid" },
+        "version_id": { "oneOf": [{ "$ref": "#/$defs/Uuid" }, { "type": "null" }] },
+        "created_at": { "$ref": "#/$defs/Timestamp" },
+        "entries": { "type": "array", "items": { "$ref": "#/$defs/ManifestEntry" }, "description": "Sorted by path." },
+        "total_size": { "type": "integer", "minimum": 0 },
+        "manifest_hash": { "$ref": "#/$defs/ContentHash", "description": "Hash over the canonical serialization of `entries`." }
+      }
+    },
+
+    "QueuedOperation": {
+      "type": "object",
+      "required": ["operation", "attempts", "state"],
+      "properties": {
+        "operation": { "$ref": "#/$defs/Operation" },
+        "attempts": { "type": "integer", "minimum": 0 },
+        "state": { "enum": ["pending", "in_flight", "failed", "acked"] },
+        "next_attempt_at": { "$ref": "#/$defs/Timestamp" },
+        "last_error": { "type": "string" }
+      }
+    },
+
+    "ErrorResponse": {
+      "type": "object",
+      "required": ["error"],
+      "properties": {
+        "error": {
+          "type": "object",
+          "required": ["code", "message"],
+          "properties": {
+            "code": { "type": "string", "description": "See contracts/error_codes.md" },
+            "message": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}
