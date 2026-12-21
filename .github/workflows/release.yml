@@ -96,7 +96,9 @@ jobs:
       - name: Install Android platform and NDK
         if: matrix.target == 'android-debug-signed'
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "ndk;$NDK_VERSION"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-35" "platforms;android-36" "build-tools;36.0.0" \
+            "cmake;3.22.1" "ndk;$NDK_VERSION"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
       - uses: subosito/flutter-action@v2
         with:

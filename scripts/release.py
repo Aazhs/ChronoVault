@@ -2,6 +2,7 @@
 
 import argparse
 import ctypes
+import json
 import os
 from pathlib import Path
 import re
@@ -27,7 +28,12 @@ TARGETS = {
     "android-debug-signed": ("apk", "--split-per-abi"),
 }
 # ELF class and machine type from the ELF header.
-ABIS = {"armeabi-v7a": (1, 40), "arm64-v8a": (2, 183), "x86_64": (2, 62)}
+ABIS = {
+    "armeabi-v7a": (1, 40, "android_arm"),
+    "arm64-v8a": (2, 183, "android_arm64"),
+    "x86_64": (2, 62, "android_x64"),
+}
+ASSET_ID = "package:chronovault/core/ffi/native_bindings.dart"
 
 
 def run(*args, cwd=ROOT):
@@ -75,7 +81,7 @@ def android_exports(library):
 
 
 def package_android(destination, core):
-    for abi, (elf_class, machine) in ABIS.items():
+    for abi, (elf_class, machine, target) in ABIS.items():
         source = BUILD / f"app/outputs/flutter-apk/app-{abi}-release.apk"
         apk = destination / f"chronovault-android-{abi}-release-debug-signed.apk"
         shutil.copyfile(source, apk)
@@ -83,6 +89,10 @@ def package_android(destination, core):
         check_archive(apk, [member, f"lib/{abi}/libflutter.so", f"lib/{abi}/libapp.so"])
         with zipfile.ZipFile(apk) as archive:
             data = archive.read(member)
+            manifest = json.loads(archive.read("assets/flutter_assets/NativeAssetsManifest.json"))
+            mapping = manifest["native-assets"][target].get(ASSET_ID)
+            if mapping != ["absolute", "libchronovault.so"]:
+                raise ValueError(f"{apk}: invalid Flutter native asset mapping for {target}")
         if (data[:6] != b"\x7fELF" + bytes([elf_class, 1])
                 or int.from_bytes(data[18:20], "little") != machine):
             raise ValueError(f"{apk}: invalid ChronoVault library for {abi}")

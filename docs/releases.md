@@ -35,7 +35,8 @@ to check the SDKs for your target.
   that need it. Use Flutter's default universal macOS setting. If previously
   disabled, restore it with `flutter config --no-enable-macos-arm64-only`.
 - **Android** uses JDK 17, the Android SDK and accepted SDK licenses.
-  Install `sdkmanager "platforms;android-36" "ndk;28.2.13676358"`. Set
+  The JNI plugin also uses an SDK-managed CMake alongside the CMake on PATH.
+  Run `sdkmanager "platforms;android-35" "platforms;android-36" "build-tools;36.0.0" "cmake;3.22.1" "ndk;28.2.13676358"`. Set
   `ANDROID_NDK_HOME` to that NDK to check dynamic exports with `llvm-nm`,
   as in CI. Without this variable, the script checks the symbol names in
   each packaged library.
@@ -54,7 +55,7 @@ Output goes to `build/release/<target>/`. Append `--package-only` to check
 and repackage an existing matching Flutter release build. The script opens
 each finished archive and checks the expected executable and core paths.
 It loads desktop libraries to check ABI 1, inspects each Apple CPU slice
-and checks each APK's ELF architecture. The required symbols come from the
+and checks each APK's ELF architecture and Flutter asset mapping. The required symbols come from the
 public C header and include encrypted workspace open and blob transfer.
 Run `python3 -B -m unittest discover -s scripts -p test_release.py` for
 negative tests of these checks.

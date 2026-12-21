@@ -1,5 +1,6 @@
 """Regression tests for the final archive checks, without platform SDKs."""
 
+import json
 from pathlib import Path
 import tarfile
 import tempfile
@@ -65,13 +66,16 @@ class ReleaseTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.check_archive(archive, ["Runner.app/Frameworks/chronovault.framework/chronovault"])
 
-    def make_apks(self, *, missing=None, mismatched=None, omit_symbol=None):
+    def make_apks(self, *, missing=None, mismatched=None, omit_symbol=None, unmapped=None):
         directory = self.root / "app/outputs/flutter-apk"
         directory.mkdir(parents=True)
-        for abi, (elf_class, machine) in release.ABIS.items():
+        for abi, (elf_class, machine, target) in release.ABIS.items():
             with zipfile.ZipFile(directory / f"app-{abi}-release.apk", "w") as output:
                 output.writestr(f"lib/{abi}/libflutter.so", b"flutter")
                 output.writestr(f"lib/{abi}/libapp.so", b"app")
+                assets = {} if abi == unmapped else {release.ASSET_ID: ["absolute", "libchronovault.so"]}
+                output.writestr("assets/flutter_assets/NativeAssetsManifest.json",
+                                json.dumps({"native-assets": {target: assets}}))
                 if abi != missing:
                     data = bytearray(20)
                     data[:6] = b"\x7fELF" + bytes([elf_class, 1])
@@ -88,6 +92,11 @@ class ReleaseTest(unittest.TestCase):
     def test_wrong_android_architecture(self):
         self.make_apks(mismatched="x86_64")
         with self.assertRaises(ValueError):
+            release.package("android-debug-signed")
+
+    def test_android_library_present_but_unmapped(self):
+        self.make_apks(unmapped="arm64-v8a")
+        with self.assertRaisesRegex(ValueError, "native asset mapping"):
             release.package("android-debug-signed")
 
     def test_stale_android_core(self):
