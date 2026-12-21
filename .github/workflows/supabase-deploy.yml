@@ -9,6 +9,9 @@ permissions:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    # Secrets live in the `production` environment, which only main can deploy from.
+    environment: production
+    concurrency: supabase-deploy
     steps:
       - uses: actions/checkout@v4
       - uses: supabase/setup-cli@v1
