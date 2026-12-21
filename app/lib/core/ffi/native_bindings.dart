@@ -7,7 +7,6 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'package:ffi/ffi.dart';
-import 'package:path/path.dart' as p;
 
 final class CvEngine extends Opaque {}
 
@@ -268,55 +267,17 @@ typedef EngineStrStrOut = int Function(
   Pointer<Pointer<Utf8>>,
 );
 
-/// Platform file name of the shared library built by `core/src/capi`.
-String nativeLibraryFileName() {
-  if (Platform.isWindows) return 'chronovault.dll';
-  if (Platform.isMacOS || Platform.isIOS) return 'libchronovault.dylib';
-  return 'libchronovault.so';
-}
-
-/// Candidate locations of libchronovault, most specific first:
-///  1. [explicitPath] (tests, `--dart-define=CV_LIB_PATH=...`),
-///  2. the `CHRONOVAULT_LIB` environment variable (desktop development),
-///  3. next to the executable / in the app bundle's Frameworks folder,
-///  4. the bare name, resolved by the OS loader (Android jniLibs, rpath).
-List<String> nativeLibraryCandidates({String? explicitPath}) {
-  final name = nativeLibraryFileName();
-  final out = <String>[];
-  if (explicitPath != null && explicitPath.isNotEmpty) out.add(explicitPath);
-  const define = String.fromEnvironment('CV_LIB_PATH');
-  if (define.isNotEmpty) out.add(define);
-  final env = Platform.environment['CHRONOVAULT_LIB'];
-  if (env != null && env.isNotEmpty) out.add(env);
-  try {
-    final exeDir = p.dirname(Platform.resolvedExecutable);
-    out.add(p.join(exeDir, name));
-    if (Platform.isMacOS) {
-      out.add(p.normalize(p.join(exeDir, '..', 'Frameworks', name)));
-    }
-  } on Object {
-    // resolvedExecutable can be unavailable in some embedders.
-  }
-  out.add(name);
-  return out;
-}
-
-/// Opens the first loadable candidate. Throws [ArgumentError] listing every
-/// attempt when none loads.
+/// Use Flutter's native asset manifest in both isolates. Release builds always
+/// load the packaged core, even if the host sets a development override.
 DynamicLibrary openNativeLibrary({String? explicitPath}) {
-  final errors = <String>[];
-  for (final candidate in nativeLibraryCandidates(explicitPath: explicitPath)) {
-    final isPath = candidate.contains('/') || candidate.contains(r'\');
-    if (isPath && !File(candidate).existsSync()) continue;
-    try {
-      return DynamicLibrary.open(candidate);
-    } on Object catch (e) {
-      errors.add('$candidate: $e');
-    }
+  if (!const bool.fromEnvironment('dart.vm.product')) {
+    const define = String.fromEnvironment('CV_LIB_PATH');
+    final path =
+        explicitPath ??
+        (define.isNotEmpty ? define : Platform.environment['CHRONOVAULT_LIB']);
+    if (path != null && path.isNotEmpty) return DynamicLibrary.open(path);
   }
-  throw ArgumentError(
-    'libchronovault not found. Build it with '
-    '`cmake --build build --target chronovault` and set CHRONOVAULT_LIB. '
-    'Tried: ${errors.isEmpty ? nativeLibraryCandidates(explicitPath: explicitPath).join(', ') : errors.join('; ')}',
+  return DynamicLibrary.codeAsset(
+    'package:chronovault/core/ffi/native_bindings.dart',
   );
 }

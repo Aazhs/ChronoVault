@@ -6,11 +6,7 @@ CoreSelection createCoreService({required bool forceMock}) {
   if (forceMock) {
     return CoreSelection(MockCoreService(), CoreBackend.mock, 'CV_CORE=mock');
   }
-  final native = FfiCoreService();
-  try {
-    native.loadBindings();
-    return CoreSelection(native, CoreBackend.native);
-  } on Object catch (e) {
-    return CoreSelection(MockCoreService(), CoreBackend.mock, '$e');
-  }
+  // A packaging or ABI failure must never redirect real work into a demo.
+  final native = FfiCoreService()..loadBindings();
+  return CoreSelection(native, CoreBackend.native);
 }

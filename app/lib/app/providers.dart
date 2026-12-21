@@ -73,8 +73,8 @@ final crashReporterProvider = Provider<CrashReporter>(
 
 // ---- Core ---------------------------------------------------------------------
 
-/// Chooses the core implementation once per app run (native FFI when
-/// libchronovault loads, otherwise the demo mock). Tests override
+/// Chooses the core implementation once per app run (native FFI unless
+/// explicitly running a demo or web preview). Tests override
 /// [coreServiceProvider] directly.
 final coreSelectionProvider = Provider<CoreSelection>((ref) {
   final selection = createCoreService();

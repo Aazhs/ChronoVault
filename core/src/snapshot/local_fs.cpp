@@ -74,6 +74,11 @@ Status LocalWorkspaceFs::rename(std::string_view from, std::string_view to) {
 }
 
 Result<std::vector<FileEntry>> LocalWorkspaceFs::list_files() const {
+    return scan_files({});
+}
+
+Result<std::vector<FileEntry>> LocalWorkspaceFs::scan_files(const LongOpContext& ctx) const {
+    CV_RETURN_IF_ERROR(ctx.check_cancel());
     std::error_code ec;
     if (!fs::is_directory(root_, ec))
         return Result<std::vector<FileEntry>>(ErrorCode::not_found, "workspace root does not exist");
@@ -82,6 +87,7 @@ Result<std::vector<FileEntry>> LocalWorkspaceFs::list_files() const {
     fs::recursive_directory_iterator it(canon_root, fs::directory_options::skip_permission_denied, ec), end;
     if (ec) return Result<std::vector<FileEntry>>(ErrorCode::io_error, "cannot list: " + ec.message());
     for (; it != end; it.increment(ec)) {
+        CV_RETURN_IF_ERROR(ctx.check_cancel());
         if (ec) return Result<std::vector<FileEntry>>(ErrorCode::io_error, "cannot list: " + ec.message());
         const fs::path& p = it->path();
         std::string name = p.filename().string();
@@ -107,7 +113,9 @@ Result<std::vector<FileEntry>> LocalWorkspaceFs::list_files() const {
         auto size = fs::file_size(p, e2);
         if (e2) continue;
         out.push_back(FileEntry{rel, static_cast<std::uint64_t>(size), false});
+        if (out.size() % 128 == 0) ctx.report("scan", out.size(), 0);
     }
+    CV_RETURN_IF_ERROR(ctx.check_cancel());
     std::sort(out.begin(), out.end(), [](const FileEntry& a, const FileEntry& b) { return a.path < b.path; });
     return out;
 }

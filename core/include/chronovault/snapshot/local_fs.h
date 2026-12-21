@@ -32,6 +32,7 @@ public:
     /// Regular files only, sorted by path. Skips ignored names, leftover
     /// ".cvtmp-*" temp files, directory symlinks and symlinks leaving the root.
     Result<std::vector<FileEntry>> list_files() const override;
+    Result<std::vector<FileEntry>> scan_files(const LongOpContext& ctx) const override;
 
 private:
     std::filesystem::path root_;

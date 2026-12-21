@@ -4,7 +4,7 @@ How to set up, build, test and run every part of ChronoVault. For what each modu
 
 ## Current state (read this first)
 
-- **The app runs on the real C++ core** through Dart FFI when `libchronovault` can be loaded (see [cloud.md](cloud.md#native-core-in-the-app-cv-11)). Otherwise it falls back to `MockCoreService`, an in-memory demo. Settings → Diagnostics shows which one is running.
+- **The app runs on the real C++ core** through Dart FFI. Flutter [builds and packages the library](releases.md) automatically. Use `--dart-define=CV_CORE=mock` for an in-memory demo. Settings → Diagnostics shows which one is running.
 - **Supabase is live.** The production project `chronovault` has every migration and the `review-version` Edge Function. The app connects to it by default; turn that off with `--dart-define=CV_CLOUD=off`. Sign in from the Sync tab.
 - **The C++ core works on its own** and is fully testable from the command line (`cv` CLI, see [cli.md](cli.md)).
 
@@ -13,7 +13,7 @@ How to set up, build, test and run every part of ChronoVault. For what each modu
 | Tool | Needed for | Install (macOS) |
 |------|------------|-----------------|
 | CMake ≥ 3.24 and a C++20 compiler (Clang 15+, GCC 12+, MSVC 2022) | C++ core | `brew install cmake`, plus Xcode Command Line Tools |
-| Flutter (stable channel, Dart ≥ 3.14) | App | <https://docs.flutter.dev/get-started/install> or `brew install --cask flutter` |
+| Flutter 3.50.3 (Dart 3.14.3) | App | <https://docs.flutter.dev/get-started/install> or `brew install --cask flutter` |
 | Xcode (full app, not just Command Line Tools) and CocoaPods | Running on macOS or iOS | App Store, then `sudo xcode-select -s /Applications/Xcode.app` and `brew install cocoapods` |
 | Android Studio with the Android SDK | Running on Android | <https://developer.android.com/studio> |
 | Visual Studio 2022 with the "Desktop development with C++" workload | Running on Windows | – |
@@ -66,12 +66,13 @@ Run it on a platform you have the toolchain for:
 ```sh
 flutter devices                 # lists available targets
 flutter run -d macos            # needs full Xcode + CocoaPods
+flutter run -d linux            # needs GTK 3 and libsecret development headers
 flutter run -d windows          # on a Windows machine
 flutter run -d <android-id>     # an emulator or device from `flutter devices`
 flutter run -d <ios-sim-id>     # open -a Simulator first; needs Xcode
 ```
 
-On first launch you'll see onboarding. Pick a workspace folder (desktop and Android) or use the app's Documents folder (iOS). The demo data comes from the mock core.
+On first launch you'll see onboarding. Pick a workspace folder (desktop and Android) or use the app's Documents folder (iOS).
 
 Hot reload: press `r` in the `flutter run` terminal. Press `R` for a hot restart.
 

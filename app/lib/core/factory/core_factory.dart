@@ -8,7 +8,7 @@ enum CoreBackend {
   /// The real C++ core through Dart FFI (CV-11).
   native,
 
-  /// The in-memory demo core (web preview, missing library, `CV_CORE=mock`).
+  /// The in-memory demo core (web preview, `CV_CORE=mock`).
   mock,
 }
 
@@ -22,7 +22,7 @@ class CoreSelection {
   final String? reason;
 }
 
-/// Picks the native core when libchronovault loads, else the mock.
+/// Native builds require libchronovault. Web previews use the mock.
 /// `--dart-define=CV_CORE=mock` forces the mock.
 CoreSelection createCoreService() {
   const forced = String.fromEnvironment('CV_CORE');

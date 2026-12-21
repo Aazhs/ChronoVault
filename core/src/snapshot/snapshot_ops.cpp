@@ -18,7 +18,7 @@ Result<SnapshotManifest> create_snapshot(IWorkspaceFs& fs, IContentStore& store,
     if (version_id && !Uuid::is_valid(*version_id)) return R(ErrorCode::invalid_argument, "version_id is not a UUID");
     CV_RETURN_IF_ERROR(ctx.check_cancel());
 
-    auto listed = fs.list_files();
+    auto listed = fs.scan_files(ctx);
     CV_RETURN_IF_ERROR(listed);
     std::vector<FileEntry> files = std::move(listed).value();
     std::sort(files.begin(), files.end(), [](const FileEntry& a, const FileEntry& b) { return a.path < b.path; });
@@ -89,6 +89,7 @@ Result<Bytes> read_file_from_manifest(const SnapshotManifest& m, const IContentS
 
 Status restore_snapshot(const SnapshotManifest& m, const IContentStore& store, IWorkspaceFs& fs,
                         const LongOpContext& ctx, const RestoreOptions& options) {
+    CV_RETURN_IF_ERROR(ctx.check_cancel());
     CV_RETURN_IF_ERROR(verify_manifest(m));
     if (options.path && options.remove_extraneous)
         return Status(ErrorCode::invalid_argument, "remove_extraneous cannot be combined with a single path");
@@ -104,6 +105,7 @@ Status restore_snapshot(const SnapshotManifest& m, const IContentStore& store, I
     // Pre-flight: every chunk must be present before we touch the workspace.
     std::uint64_t total = 0;
     for (const auto* e : todo) {
+        CV_RETURN_IF_ERROR(ctx.check_cancel());
         for (const auto& c : e->chunks)
             if (!store.contains(c.hash))
                 return Status(ErrorCode::not_found, "missing chunk " + c.hash + " for " + e->path);
@@ -127,7 +129,7 @@ Status restore_snapshot(const SnapshotManifest& m, const IContentStore& store, I
     }
 
     if (options.remove_extraneous) {
-        auto listed = fs.list_files();
+        auto listed = fs.scan_files(ctx);
         CV_RETURN_IF_ERROR(listed);
         std::set<std::string> keep;
         for (const auto& e : m.entries) keep.insert(e.path);

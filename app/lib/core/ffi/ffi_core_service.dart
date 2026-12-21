@@ -27,7 +27,7 @@ import 'native_bindings.dart';
 class FfiCoreService implements EncryptedWorkspaceCore {
   FfiCoreService({this.libraryPath});
 
-  /// Explicit path to libchronovault (tests); null uses the default search.
+  /// Explicit path to libchronovault (tests); null uses the code asset.
   final String? libraryPath;
 
   final StreamController<CoreEvent> _events = StreamController.broadcast();
@@ -77,8 +77,8 @@ class FfiCoreService implements EncryptedWorkspaceCore {
   @override
   Stream<CoreEvent> get events => _events.stream;
 
-  /// Loads the library in this isolate and checks the ABI version. Exposed so
-  /// the app can fall back to the mock when the library is missing.
+  /// Loads the library in this isolate and checks the ABI version. A mismatch
+  /// prevents opening a workspace with incompatible bindings.
   NativeBindings loadBindings() {
     final b = _bindings ??= NativeBindings(
       openNativeLibrary(explicitPath: libraryPath),

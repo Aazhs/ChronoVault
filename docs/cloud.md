@@ -25,21 +25,16 @@ flutter run --dart-define=CV_CORE=mock      # in-memory demo core instead of lib
 
 ## Native core in the app (CV-11)
 
-`lib/core/factory/core_factory.dart` picks `FfiCoreService` when `libchronovault` loads and its ABI version is 1, and falls back to `MockCoreService` otherwise. Settings → Diagnostics shows which one runs and why.
+Native builds require `FfiCoreService` and ABI version 1. Web previews and explicit `CV_CORE=mock` demos use `MockCoreService`. Settings → Diagnostics shows the active backend.
 
-- **Library lookup** (`lib/core/ffi/native_bindings.dart`): an explicit path, `--dart-define=CV_LIB_PATH`, the `CHRONOVAULT_LIB` environment variable, next to the executable or in the macOS app bundle's `Frameworks/`, then the bare name for the OS loader (Android `jniLibs`, rpath).
+- **Library lookup** uses the [Flutter code asset](releases.md) in both isolates. Debug builds and tests also accept an explicit library path, `--dart-define=CV_LIB_PATH`, or `CHRONOVAULT_LIB`, in that order. An invalid override fails initialization.
 - **Threading:** every native call runs on one long-lived worker isolate, so the UI isolate never blocks. The engine pointer lives only there. Progress callbacks run on the worker thread through an isolate-local `NativeCallable` and are forwarded as messages. Cancel tokens are created and cancelled from the UI isolate (`cv_cancel_token_cancel` is thread-safe).
 - **Errors:** a non-zero `cv_status` becomes `CoreException` with the code parsed from the error JSON. `conflict` (checkout/undo/redo would overwrite unrecorded edits) has its own message in the UI.
 - **Workspace identity:** the app passes the linked workspace UUID to the native open call so every device shares one root version. A fresh cloud join uses `cv_engine_open_workspace_encrypted` after unlock when the library supports it. Existing stores retain their original mode.
 - **State directory:** `<app support>/chronovault/state-<sha256(root)[0:16]>`. It's keyed by a stable hash so the history is found again on the next launch.
 - **Text at a version** (`CoreService.readTextAt`, used by the time-travel scrubber) is built from `cv_compare(root, version)`, so it needs no new ABI.
 
-To run the desktop app on the real core during development:
-
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --target chronovault -j
-CHRONOVAULT_LIB=$PWD/build/bin/libchronovault.dylib flutter run -d macos   # from app/
-```
+Run `flutter run -d macos` from `app/` to use the packaged core during development.
 
 ## Sync (CV-10)
 
@@ -128,8 +123,8 @@ supabase secrets set --remote=mpnnkmdhvvijcvdvdehf GEMINI_API_KEY=... --yes   # 
 
 | Check | Command | Needs |
 |---|---|---|
-| FFI adapter on the real core | `flutter test test/core/ffi_core_service_test.dart` | built libchronovault |
-| Two-device sync, fake server | `flutter test test/cloud/sync_engine_test.dart` | built libchronovault |
+| FFI adapter on the real core | `flutter test test/core/ffi_core_service_test.dart` | CMake and a C++20 compiler |
+| Two-device sync, fake server | `flutter test test/cloud/sync_engine_test.dart` | CMake and a C++20 compiler |
 | SQL, including `server_seq` and invites | `CV_START_TEMP_CLUSTER=1 bash supabase/tests/run_local.sh` | PostgreSQL |
 | Edge Function logic | `deno test supabase/functions/review-version/review_test.ts` | Deno |
 | **Live M3 on production** | `SUPABASE_URL=… SUPABASE_ANON_KEY=… SUPABASE_SERVICE_ROLE_KEY=… scripts/live_smoke.sh` | network, service-role key |

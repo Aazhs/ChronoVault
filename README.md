@@ -1,6 +1,6 @@
 # ChronoVault
 
-ChronoVault is a fast, cross-platform, Git-like file recovery and version-control application for Windows, macOS, iPhone, and Android.
+ChronoVault is a fast, cross-platform, Git-like file recovery and version-control application for Linux, Windows, macOS, iPhone, and Android.
 
 It records file operations, supports undo and redo, preserves branching version histories, and synchronizes through Supabase. The [native blob API](docs/core/workspace.md#blob-transfer-through-abi-v1) supports encrypted content. The current Flutter sync path still uploads plaintext, and operation metadata remains readable.
 
@@ -8,7 +8,7 @@ ChronoVault also includes planned **AI Version Review**, which explains what cha
 
 ## Planned architecture
 
-- **Flutter** provides one application shell for Windows, macOS, iOS, and Android.
+- **Flutter** provides one application shell for Linux, Windows, macOS, iOS, and Android.
 - **C++20 core** implements the high-performance file engine, custom stacks, version tree, hashing, snapshots, and sync queue.
 - **Dart FFI** connects Flutter to the C++ core.
 - **Supabase** provides authentication, PostgreSQL metadata, object storage, and realtime notifications.
@@ -24,6 +24,8 @@ The first parallel batch is implemented. That covers the C++ core foundation, op
 - `app/`: Flutter application (`flutter test`)
 - `supabase/`: migrations, RLS and SQL tests
 - `docs/`: module documentation
+
+See [native builds and release artifacts](docs/releases.md) for local packaging commands, Actions downloads and signing requirements.
 
 ## License
 

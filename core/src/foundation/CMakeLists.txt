@@ -22,8 +22,10 @@ cv_add_test(test_foundation_storage
 cv_add_test(test_foundation_model
     SOURCES ${PROJECT_SOURCE_DIR}/core/tests/test_foundation_model.cpp
     LIBS cv_foundation)
-target_compile_definitions(test_foundation_model PRIVATE
-    CV_CONTRACTS_DIR="${PROJECT_SOURCE_DIR}/contracts")
+if(CV_BUILD_TESTS)
+    target_compile_definitions(test_foundation_model PRIVATE
+        CV_CONTRACTS_DIR="${PROJECT_SOURCE_DIR}/contracts")
+endif()
 
 cv_add_test(test_foundation_integrity
     SOURCES ${PROJECT_SOURCE_DIR}/core/tests/test_foundation_integrity.cpp

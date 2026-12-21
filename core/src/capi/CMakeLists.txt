@@ -18,9 +18,17 @@ endif()
 
 set_target_properties(chronovault PROPERTIES
     CXX_VISIBILITY_PRESET hidden
-    VISIBILITY_INLINES_HIDDEN ON
-    VERSION ${PROJECT_VERSION}
-    SOVERSION 1)
+    VISIBILITY_INLINES_HIDDEN ON)
+
+option(CV_BUNDLE_LIBRARY "Build a single unversioned Flutter code asset" OFF)
+if(CV_BUNDLE_LIBRARY)
+    # Avoid symlinks, versioned install names and generator-specific subfolders.
+    set_target_properties(chronovault PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/bin"
+        LIBRARY_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/bin")
+else()
+    set_target_properties(chronovault PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 1)
+endif()
 
 cv_add_test(test_capi
     SOURCES ${PROJECT_SOURCE_DIR}/core/tests/capi/test_capi.cpp

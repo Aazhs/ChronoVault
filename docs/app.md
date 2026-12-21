@@ -1,10 +1,10 @@
 # Flutter app (CV-07)
 
-The Flutter client lives in `app/` (package `chronovault`, org `dev.chronovault`; Windows, macOS, iOS, Android). It talks to the C++ core only through the `CoreService` interface. Today that is an in-memory mock; CV-11 swaps in the FFI adapter.
+The Flutter client lives in `app/` (package `chronovault`, org `dev.chronovault`; Linux, Windows, macOS, iOS, Android). It talks to the C++ core only through the `CoreService` interface. Native builds use the [packaged C++ library](releases.md) through Dart FFI. Web previews and explicit demos use the mock.
 
 ## Running
 
-Flutter must be on `PATH` (or call it by absolute path).
+Put Flutter and CMake on `PATH` and install a C++20 compiler.
 
 ```sh
 cd app

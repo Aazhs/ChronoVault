@@ -285,6 +285,31 @@ CV_TEST(history_branch_checkout_compare_restore) {
     CV_CHECK(v.json["ok"].get<bool>());
 }
 
+CV_TEST(cancel_directory_walk_before_snapshot_or_restore) {
+    Engine en;
+    CV_REQUIRE(en.e != nullptr);
+    auto info = call([&](char** o) { return cv_workspace_info(en.e, o); });
+    CV_REQUIRE(info.status == CV_OK);
+    const auto root = info.json["head"].get<std::string>();
+    for (int i = 0; i < 150; ++i)
+        std::ofstream(en.dir.path / "work" / std::to_string(i)) << "local";
+    auto cancel_scan = [](void* token, const char* phase, uint64_t done, uint64_t total) {
+        if (std::string(phase) == "scan" && done > 0 && total == 0)
+            cv_cancel_token_cancel(static_cast<cv_cancel_token*>(token));
+    };
+    auto* token = cv_cancel_token_new();
+    auto snap = call([&](char** o) { return cv_snapshot(en.e, token, cancel_scan, token, o); });
+    cv_cancel_token_free(token);
+    CV_CHECK_EQ(snap.status, CV_ERR_CANCELLED);
+    token = cv_cancel_token_new();
+    auto restore = call([&](char** o) {
+        return cv_restore(en.e, root.c_str(), nullptr, token, cancel_scan, token, o);
+    });
+    cv_cancel_token_free(token);
+    CV_CHECK_EQ(restore.status, CV_ERR_CANCELLED);
+    CV_CHECK_EQ(slurp(en.dir.path / "work/0"), std::string("local"));
+}
+
 CV_TEST(sync_between_two_engines) {
     Engine a(kDevA), b(kDevB);
     CV_REQUIRE(exec(a.e, create("a.txt", "A")).status == CV_OK);

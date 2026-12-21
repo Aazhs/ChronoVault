@@ -1,5 +1,5 @@
 // End-to-end sync (CV-10, milestone M3 shape) with two real native cores and
-// the in-memory cloud server. Skipped when libchronovault is not built.
+// the in-memory cloud server.
 @TestOn('vm')
 library;
 
@@ -20,8 +20,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
-
-import '../core/ffi_core_service_test.dart' show findLibrary;
 
 /// Fault injection at the adapter boundary, without a native encryption ABI.
 class _FailingCipher implements WorkspaceCipher {
@@ -52,8 +50,6 @@ class _Device {
 }
 
 void main() {
-  final lib = findLibrary();
-  final skip = lib == null ? 'libchronovault not built' : null;
   late Directory tmp;
   late FakeCloudServer server;
   late String recovery;
@@ -77,7 +73,7 @@ void main() {
     String? workspaceId,
     WorkspaceKey? nativeKey,
   }) async {
-    final core = FfiCoreService(libraryPath: lib);
+    final core = FfiCoreService();
     cores.add(core);
     final root = p.join(tmp.path, name, 'ws');
     final state = p.join(tmp.path, name, 'state');
@@ -192,7 +188,6 @@ void main() {
       );
       expect(b.core.encryptedStore, isTrue);
     },
-    skip: skip,
   );
 
   test('a linked native device waits for recovery, opens encrypted and closes on lock', () async {
@@ -203,7 +198,7 @@ void main() {
     await a.engine.syncOnce(ws);
     final root = Directory(p.join(tmp.path, 'app-b'))..createSync();
     final state = p.join(tmp.path, 'app-b-state');
-    final b = FfiCoreService(libraryPath: lib);
+    final b = FfiCoreService();
     cores.add(b);
     final prefs = InMemoryAppPreferences(lastWorkspace: root.path);
     await prefs.setAutoSync(false);
@@ -244,7 +239,7 @@ void main() {
     expect(await container.read(coreSessionProvider.future), isTrue);
     expect(b.encryptedStore, isTrue);
     await b.close();
-  }, skip: skip);
+  });
 
   test(
     'fake storage, RPCs and realtime carry encrypted content and keyed names',
@@ -279,7 +274,6 @@ void main() {
       }
       expect(server.operations.first.$2.afterHash, 'sha256:$address');
     },
-    skip: skip,
   );
 
   test('tamper fails before history import and a repaired download retries cleanly', () async {
@@ -298,7 +292,7 @@ void main() {
     blob.last ^= 1;
     expect((await b.engine.syncOnce(ws)).imported, 1);
     expect(b.read('x.txt'), 'verified');
-  }, skip: skip);
+  });
 
   test(
     'failed cipher and wrong key never send or acknowledge queued edits',
@@ -329,7 +323,6 @@ void main() {
       expect(server.operations, hasLength(1));
       expect(await a.core.syncPending(), hasLength(1));
     },
-    skip: skip,
   );
 
   test('history and file content flow between two devices', () async {
@@ -373,7 +366,7 @@ void main() {
     final idle = await a.engine.syncOnce(ws);
     expect(idle.imported, 0);
     expect(idle.hasChanges, isFalse);
-  }, skip: skip);
+  });
 
   test(
     'divergent edits become a conflict branch, nothing is overwritten',
@@ -398,7 +391,6 @@ void main() {
         hasLength(1),
       );
     },
-    skip: skip,
   );
 
   test(
@@ -421,7 +413,6 @@ void main() {
       expect(report.needsAttention, isEmpty);
       expect(c.read('x.txt'), 'first');
     },
-    skip: skip,
   );
 
   test(
@@ -442,7 +433,6 @@ void main() {
       expect(b.exists('old.txt'), isFalse);
       expect(b.read('new.txt'), 'v2');
     },
-    skip: skip,
   );
 
   test('unrecorded local edits are never overwritten by sync', () async {
@@ -460,7 +450,7 @@ void main() {
     final rb = await b.engine.syncOnce(ws);
     expect(rb.needsAttention, contains('x.txt'));
     expect(b.read('x.txt'), 'typing…\n');
-  }, skip: skip);
+  });
 
   test('viewers cannot push; members are invited by email', () async {
     final a = await device('a', email: 'alice@example.test');
@@ -478,7 +468,7 @@ void main() {
     final rc2 = await c.engine.syncOnce(ws);
     expect(rc2.rejected.single.code, 'invalid_state');
     expect(await c.core.syncPending(), hasLength(1)); // kept for later
-  }, skip: skip);
+  });
 
   test('offline is reported as a retryable cloud error', () async {
     final a = await device('a', email: 'alice@example.test');
@@ -493,5 +483,5 @@ void main() {
     expect(await a.core.syncPending(), hasLength(1));
     server.offline = false;
     expect((await a.engine.syncOnce(ws)).pushed, 1);
-  }, skip: skip);
+  });
 }

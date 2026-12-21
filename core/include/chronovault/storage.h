@@ -10,6 +10,7 @@
 //
 // In-memory implementations are provided here for tests and fakes.
 
+#include "chronovault/cancel.h"
 #include "chronovault/error.h"
 
 #include <cstdint>
@@ -56,6 +57,11 @@ public:
     virtual Status rename(std::string_view from, std::string_view to) = 0;
     /// Recursively lists regular files (not directories), sorted by path.
     virtual Result<std::vector<FileEntry>> list_files() const = 0;
+    /// Long-running adapters may also honour cancellation during enumeration.
+    virtual Result<std::vector<FileEntry>> scan_files(const LongOpContext& ctx) const {
+        CV_RETURN_IF_ERROR(ctx.check_cancel());
+        return list_files();
+    }
 };
 
 /// Thread-safe in-memory content store (tests, fakes).

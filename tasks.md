@@ -12,13 +12,13 @@ The plan is designed for two developers working simultaneously. Each workstream 
 | CV-03 Version graph | ✅ Done | `core/src/graph`, `docs/core/graph.md` | `test_graph_*` (includes 100k-version perf) |
 | CV-04 Snapshot and integrity | ✅ Done | `core/src/snapshot`, `docs/core/snapshot.md` | `test_snapshot_*` |
 | CV-05 Offline sync engine | ✅ Done | `core/src/sync`, `docs/core/sync.md` | `test_sync_*` (two-device conflict simulation) |
-| CV-06 Native packaging and performance | 🟡 CV-06a done, CV-06b next | `core/src/workspace`, `core/src/capi`, `docs/core/workspace.md` | CV-06a (engine wiring + C ABI, desktop): `test_workspace`, `test_capi`. CV-06b next: iOS/Android build integration, benchmarks, profiling |
+| CV-06 Native packaging and performance | 🟡 Implemented, hosted builds pending verification | `app/hook/build.dart`, `core/src/bench`, [release guide](docs/releases.md) | `test_capi`, `cv_bench 2000`, Flutter native asset tests, five-target release workflow |
 | CV-07 Flutter shell | ✅ Done | `app/`, `docs/app.md` | `flutter analyze` clean, `flutter test` 43 passing |
 | CV-08 Main user experience | ✅ Done | `app/lib/features/{workspace,editor,history,compare,recovery,stacks}`, `app/lib/features/common/core_ui.dart` | Widget tests in `app/test/features/`; runs on the real core |
 | CV-09 Supabase foundation | ✅ Done | `supabase/`, `docs/supabase.md` | `supabase/tests/run_local.sh`: 7/7 SQL suites |
 | CV-10 Auth and device sync UX | ✅ Done | `app/lib/cloud/`, `app/lib/features/{sync,auth}`, migration `20261221000009`, `docs/cloud.md` | `test/cloud/sync_engine_test.dart` (two real cores, fake server), SQL `09_sync_seq_members.sql`, `scripts/live_smoke.sh` (production, passed 2026-12-21) |
 | CV-11 FFI integration | ✅ Done | `app/lib/core/ffi/`, `app/lib/core/factory/`, `docs/cloud.md` | `test/core/ffi_core_service_test.dart` (10 tests against libchronovault) |
-| CV-12 Product hardening | 🟡 Partly done | Settings, crash-report hook (`app/lib/app/crash_reporting.dart`), shortcuts, CI (`.github/workflows/`) | Widget tests; CI on push. Open: ARB localization of the new screens, release signing, mobile packaging of libchronovault (with CV-06b) |
+| CV-12 Product hardening | 🟡 Partly done | Settings, crash-report hook (`app/lib/app/crash_reporting.dart`), shortcuts, CI (`.github/workflows/`) | Widget tests; CI on push. Open: ARB localization of the new screens, release signing |
 | CV-13 AI Version Review | ✅ Done | `app/lib/review/`, `app/lib/features/review/`, `supabase/functions/review-version/` (Gemini) | `test/review/`, `deno test …/review_test.ts`, live smoke test (cache hit verified) |
 | CV-14 Tamper-evident history | ✅ Done | `core/include/chronovault/integrity.h`, `docs/core/integrity.md`, migration `20261221000008` | `test_foundation_integrity` (golden vectors), `test_graph_version_tree`, `test_workspace`, `cli_e2e`, SQL `08_version_hash.sql` |
 | CV-15 End-to-end encryption | 🟡 Core implemented, app integration pending | `docs/core/snapshot.md`, `docs/core/workspace.md` | `test_snapshot_store`, `test_capi` |
@@ -32,13 +32,13 @@ The plan is designed for two developers working simultaneously. Each workstream 
 | M2 Local vertical slice | ✅ Done | Flutter UI on the real core | FFI tests + widget tests |
 | M3 Cloud vertical slice | ✅ Done | Supabase project `chronovault` | `scripts/live_smoke.sh`: auth, upload, second device, history + content download, conflict as branch |
 | M3.5 Explainable history | ✅ Done | Compare + AI review | Works with AI off (consent off, or offline heuristic reviewer) |
-| M4 Release candidate | ⏳ Pending | — | Needs CV-06b packaging, signing, cross-platform runs |
+| M4 Release candidate | ⏳ Pending | — | Needs signing and cross-platform runs |
 
 Legend: 🟢 committed to now, 🟡 after M2 if on schedule, 🔵 high-impact backlog, ⚪ nice to have later.
 
 Setup and run instructions for everything are in [docs/getting-started.md](docs/getting-started.md). Cloud, sync, AI review and deployment: [docs/cloud.md](docs/cloud.md).
 
-The core supports encrypted blob transfer by content hash. The app still needs to adopt the new [ABI calls](docs/core/workspace.md#blob-transfer-through-abi-v1) and manage keys. CV-06b mobile packaging remains open.
+The core supports encrypted blob transfer by content hash. The app still needs to adopt the new [ABI calls](docs/core/workspace.md#blob-transfer-through-abi-v1) and manage keys.
 
 **How to verify:**
 

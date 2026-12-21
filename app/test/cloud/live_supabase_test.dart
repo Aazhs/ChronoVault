@@ -6,7 +6,6 @@
 //   CV_LIVE_SUPABASE=1 SUPABASE_URL=... SUPABASE_ANON_KEY=...
 //   CV_LIVE_EMAIL_A / CV_LIVE_EMAIL_B / CV_LIVE_PASSWORD (existing, confirmed
 //   users; scripts/live_smoke.sh creates and deletes throwaway ones)
-//   libchronovault (CHRONOVAULT_LIB or a repo build folder)
 @TestOn('vm')
 @Tags(['live'])
 library;
@@ -25,15 +24,10 @@ import 'package:path/path.dart' as p;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 
-import '../core/ffi_core_service_test.dart' show findLibrary;
-
 void main() {
   final env = Platform.environment;
-  final lib = findLibrary();
   final skip = env['CV_LIVE_SUPABASE'] != '1'
       ? 'set CV_LIVE_SUPABASE=1 to run against a real project'
-      : lib == null
-      ? 'libchronovault not built'
       : null;
 
   test(
@@ -54,7 +48,7 @@ void main() {
       late String recovery;
       Future<(FfiCoreService, SupabaseCloudRepository, SyncEngine, String)>
       device(String name, String email, {String? ws}) async {
-        final core = FfiCoreService(libraryPath: lib);
+        final core = FfiCoreService();
         cores.add(core);
         final root = p.join(tmp.path, name, 'ws');
         final state = p.join(tmp.path, name, 'state');

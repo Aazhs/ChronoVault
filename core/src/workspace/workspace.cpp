@@ -354,13 +354,15 @@ struct Workspace::Impl {
     }
 
     // ---- file maps -----------------------------------------------------------
-    Result<std::shared_ptr<const FileMap>> files_at(const std::string& version_id) const {
+    Result<std::shared_ptr<const FileMap>> files_at(const std::string& version_id, const LongOpContext& ctx = {}) const {
+        CV_RETURN_IF_ERROR(ctx.check_cancel());
         if (auto it = file_maps.find(version_id); it != file_maps.end()) return it->second;
         if (!tree->has_version(version_id)) return err(ErrorCode::not_found, "unknown version: " + version_id);
         std::vector<const Version*> chain;
         std::string cur = version_id;
         std::shared_ptr<const FileMap> base;
         while (true) {
+            CV_RETURN_IF_ERROR(ctx.check_cancel());
             if (auto it = file_maps.find(cur); it != file_maps.end()) { base = it->second; break; }
             const Version* v = tree->find_version(cur);
             if (!v) return err(ErrorCode::integrity_failure, "version chain broken at " + cur);
@@ -370,6 +372,7 @@ struct Workspace::Impl {
         }
         FileMap m = *base;
         for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+            CV_RETURN_IF_ERROR(ctx.check_cancel());
             const Version* v = *it;
             if (!v->operation_id) return err(ErrorCode::integrity_failure, "version " + v->id + " has no operation");
             auto op = ops.find(*v->operation_id);
@@ -712,9 +715,9 @@ Result<std::string> Workspace::checkout(const std::string& version_id_in, const 
     auto vid = Uuid::parse(version_id_in);
     if (!vid) return err(ErrorCode::invalid_argument, "version id must be a UUID");
     const std::string version_id = vid->to_string();
-    auto target = I.files_at(version_id);
+    auto target = I.files_at(version_id, ctx);
     CV_RETURN_IF_ERROR(target);
-    auto current = I.files_at(I.tree->head_version_id());
+    auto current = I.files_at(I.tree->head_version_id(), ctx);
     CV_RETURN_IF_ERROR(current);
 
     struct Change {
@@ -835,7 +838,7 @@ Result<RestoreResult> Workspace::restore(const std::string& version_in, const st
     auto vid = Uuid::parse(version_in);
     if (!vid) return err(ErrorCode::invalid_argument, "version id must be a UUID");
     const std::string version_id = vid->to_string();
-    auto target = I.files_at(version_id);
+    auto target = I.files_at(version_id, ctx);
     CV_RETURN_IF_ERROR(target);
 
     std::set<std::string> paths;
@@ -846,7 +849,7 @@ Result<RestoreResult> Workspace::restore(const std::string& version_in, const st
         paths.insert(*p);
     } else {
         for (const auto& [p, h] : **target) paths.insert(p);
-        auto listed = I.fs->list_files();
+        auto listed = I.fs->scan_files(ctx);
         CV_RETURN_IF_ERROR(listed);
         for (const auto& f : *listed) paths.insert(f.path);
     }

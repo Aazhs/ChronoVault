@@ -1,7 +1,4 @@
 // Integration tests for the FFI adapter against the real native core.
-//
-// Needs a built libchronovault. Found via CHRONOVAULT_LIB, or the repo build
-// folders (`cmake --build build --target chronovault`). Skipped otherwise.
 @TestOn('vm')
 library;
 
@@ -11,29 +8,11 @@ import 'dart:io';
 import 'package:chronovault/core/contracts/contracts.dart';
 import 'package:chronovault/core/core_service.dart';
 import 'package:chronovault/core/ffi/ffi_core_service.dart';
-import 'package:chronovault/core/ffi/native_bindings.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
-String? findLibrary() {
-  final env = Platform.environment['CHRONOVAULT_LIB'];
-  if (env != null && File(env).existsSync()) return env;
-  final repo = p.normalize(p.join(Directory.current.path, '..'));
-  for (final dir in ['build', 'build-debug', 'build-release', 'build-pr3']) {
-    final f = p.join(repo, dir, 'bin', nativeLibraryFileName());
-    if (File(f).existsSync()) return f;
-  }
-  return null;
-}
-
 void main() {
-  final lib = findLibrary();
-  final skip = lib == null
-      ? 'libchronovault not built (set CHRONOVAULT_LIB or build the '
-            'chronovault target)'
-      : null;
-
   late Directory tmp;
   final services = <FfiCoreService>[];
 
@@ -54,7 +33,7 @@ void main() {
     String? workspaceId,
     String? deviceId,
   }) async {
-    final s = FfiCoreService(libraryPath: lib);
+    final s = FfiCoreService();
     services.add(s);
     final root = Directory(p.join(tmp.path, name, 'ws'))
       ..createSync(recursive: true);
@@ -82,7 +61,7 @@ void main() {
     expect(info.head, info.rootVersionId);
     expect(await s.listFiles(), isEmpty);
     expect((await s.verify()).ok, isTrue);
-  }, skip: skip);
+  });
 
   test('execute, undo, redo and stacks', () async {
     final (s, _) = await openService('a');
@@ -112,7 +91,7 @@ void main() {
       'undo',
       'redo',
     ]);
-  }, skip: skip);
+  });
 
   test('errors map to CoreException codes', () async {
     final (s, _) = await openService('a');
@@ -130,7 +109,7 @@ void main() {
       s.readFile('../x'),
       coreError(CoreErrorCode.pathOutsideWorkspace),
     );
-  }, skip: skip);
+  });
 
   test('branches, checkout, compare and restore', () async {
     final (s, _) = await openService('a');
@@ -163,7 +142,7 @@ void main() {
       s.restore(v1.operation.versionId, path: 'a.txt'),
       coreError(CoreErrorCode.invalidState),
     );
-  }, skip: skip);
+  });
 
   test('checkout refuses to overwrite unrecorded edits', () async {
     final (s, info) = await openService('a');
@@ -178,7 +157,7 @@ void main() {
       File(p.join(info.workspaceRoot, 'a.txt')).readAsStringSync(),
       'dirty',
     );
-  }, skip: skip);
+  });
 
   test('snapshot with progress and cancellation', () async {
     final (s, _) = await openService('a');
@@ -195,7 +174,7 @@ void main() {
       s.snapshot(cancel: cancel),
       coreError(CoreErrorCode.cancelled),
     );
-  }, skip: skip);
+  });
 
   test('two devices: pending, ack and import into a shared root', () async {
     final (a, infoA) = await openService('a');
@@ -218,7 +197,7 @@ void main() {
     // Re-import is idempotent.
     final again = await b.syncImport([pending.single.operation]);
     expect(again.imported, 0);
-  }, skip: skip);
+  });
 
   test('divergent edits become a conflict branch', () async {
     final (a, infoA) = await openService('a');
@@ -229,7 +208,7 @@ void main() {
     await b.execute(OperationRequest.create('y.txt', 'B'));
     final r = await b.syncImport([opA.operation]);
     expect(r.conflictBranches.single.origin, BranchOrigin.conflict);
-  }, skip: skip);
+  });
 
   test('forged remote operations are rejected (CV-14)', () async {
     final (a, infoA) = await openService('a');
@@ -245,11 +224,11 @@ void main() {
       coreError(CoreErrorCode.integrityFailure),
     );
     expect((await b.history()).versions.length, 1);
-  }, skip: skip);
+  });
 
   test('calls before open fail with invalid_state', () async {
-    final s = FfiCoreService(libraryPath: lib);
+    final s = FfiCoreService();
     services.add(s);
     await expectLater(s.history(), coreError(CoreErrorCode.invalidState));
-  }, skip: skip);
+  });
 }
