@@ -41,6 +41,43 @@ Result<Bytes> OperationEngine::blob(const std::optional<std::string>& hash) cons
     return store_.get(*hash);
 }
 
+namespace {
+
+/// Content hash of `path` in the workspace, nullopt if absent.
+Result<std::optional<std::string>> current_hash(const IWorkspaceFs& fs, const std::string& path) {
+    if (!fs.exists(path)) return std::optional<std::string>{};
+    auto bytes = fs.read(path);
+    CV_RETURN_IF_ERROR(bytes);
+    return std::optional<std::string>(content_hash(std::span<const std::uint8_t>(bytes->data(), bytes->size())));
+}
+
+} // namespace
+
+Status OperationEngine::require_state(const Operation& op, bool after) const {
+    auto mismatch = [&](const std::string& path) {
+        return Status(ErrorCode::conflict,
+                      std::string(after ? "undo" : "redo") + " would overwrite newer content: " + path +
+                          " changed since the operation was recorded");
+    };
+    auto expect = [&](const std::string& path, const std::optional<std::string>& hash) -> Status {
+        auto cur = current_hash(fs_, path);
+        CV_RETURN_IF_ERROR(cur);
+        if (*cur != hash) return mismatch(path);
+        return {};
+    };
+    const bool is_rename = op.kind == OperationKind::rename || op.kind == OperationKind::move;
+    if (is_rename) {
+        if (!op.new_path) return Status(ErrorCode::invalid_state, "rename operation without new_path");
+        // after: content lives at new_path and path is free; before: the reverse.
+        const std::string& occupied = after ? *op.new_path : op.path;
+        const std::string& free_path = after ? op.path : *op.new_path;
+        CV_RETURN_IF_ERROR(expect(occupied, after ? op.after_hash : op.before_hash));
+        CV_RETURN_IF_ERROR(expect(free_path, std::nullopt));
+        return {};
+    }
+    return expect(op.path, after ? op.after_hash : op.before_hash);
+}
+
 Result<Operation> OperationEngine::finish(Command& cmd, std::optional<std::string> restore_from,
                                           std::optional<std::string> reverts_id) {
     CV_RETURN_IF_ERROR(cmd.apply());
@@ -195,6 +232,7 @@ Result<Operation> OperationEngine::undo() {
     auto top = undo_.peek();
     CV_RETURN_IF_ERROR(top);
     StackEntry entry = **top;
+    CV_RETURN_IF_ERROR(require_state(entry.op, /*after=*/true));
     auto cmd = build_inverse(entry.op);
     CV_RETURN_IF_ERROR(cmd);
     auto op = finish(**cmd, std::nullopt, entry.op.id);
@@ -209,6 +247,7 @@ Result<Operation> OperationEngine::redo() {
     auto top = redo_.peek();
     CV_RETURN_IF_ERROR(top);
     StackEntry entry = **top;
+    CV_RETURN_IF_ERROR(require_state(entry.op, /*after=*/false));
     auto cmd = build_reapply(entry.op);
     CV_RETURN_IF_ERROR(cmd);
     auto op = finish(**cmd, entry.op.restore_from_version_id, entry.inverse_operation_id);
@@ -216,6 +255,12 @@ Result<Operation> OperationEngine::redo() {
     (void)redo_.pop();
     undo_.push(StackEntry{std::move(entry.op), std::nullopt});
     return op;
+}
+
+void OperationEngine::clear_stacks() {
+    std::lock_guard lock(mu_);
+    undo_.clear();
+    redo_.clear();
 }
 
 bool OperationEngine::can_undo() const {

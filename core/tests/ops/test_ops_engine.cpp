@@ -274,10 +274,51 @@ CV_TEST(undo_failure_keeps_stacks_intact) {
     CV_REQUIRE(eng.execute(delete_req("a")).ok());
     // Someone recreates the file outside the engine; undoing the delete must not clobber it.
     CV_REQUIRE(f.fs.write("a", to_bytes("external")).ok());
-    CV_CHECK(eng.undo().code() == ErrorCode::already_exists);
+    CV_CHECK(eng.undo().code() == ErrorCode::conflict);
     CV_CHECK_EQ(f.get("a"), std::string("external"));
     CV_CHECK_EQ(eng.undo_size(), std::size_t{2});
     CV_CHECK_EQ(eng.redo_size(), std::size_t{0});
+}
+
+CV_TEST(undo_edit_refuses_to_clobber_newer_content) {
+    Fx f;
+    OperationEngine eng(f.fs, f.store, f.ws, f.dev);
+    CV_REQUIRE(eng.execute(create_req("a", "1")).ok());
+    CV_REQUIRE(eng.execute(edit_req("a", "2")).ok());
+    // A newer change arrives outside the engine (sync, external editor).
+    CV_REQUIRE(f.fs.write("a", to_bytes("3")).ok());
+    CV_CHECK(eng.undo().code() == ErrorCode::conflict);
+    CV_CHECK_EQ(f.get("a"), std::string("3"));
+    CV_CHECK_EQ(eng.undo_size(), std::size_t{2});
+    // Putting the file back makes undo legal again.
+    CV_REQUIRE(f.fs.write("a", to_bytes("2")).ok());
+    CV_REQUIRE(eng.undo().ok());
+    CV_CHECK_EQ(f.get("a"), std::string("1"));
+}
+
+CV_TEST(redo_refuses_when_workspace_moved_on) {
+    Fx f;
+    OperationEngine eng(f.fs, f.store, f.ws, f.dev);
+    CV_REQUIRE(eng.execute(create_req("a", "1")).ok());
+    CV_REQUIRE(eng.execute(rename_req("a", "b")).ok());
+    CV_REQUIRE(eng.undo().ok());  // back at "a"
+    CV_REQUIRE(f.fs.write("b", to_bytes("someone else")).ok());
+    CV_CHECK(eng.redo().code() == ErrorCode::conflict);
+    CV_CHECK_EQ(f.get("b"), std::string("someone else"));
+    CV_CHECK_EQ(eng.redo_size(), std::size_t{1});
+}
+
+CV_TEST(clear_stacks_keeps_workspace) {
+    Fx f;
+    OperationEngine eng(f.fs, f.store, f.ws, f.dev);
+    CV_REQUIRE(eng.execute(create_req("a", "1")).ok());
+    CV_REQUIRE(eng.execute(edit_req("a", "2")).ok());
+    CV_REQUIRE(eng.undo().ok());
+    eng.clear_stacks();
+    CV_CHECK(!eng.can_undo());
+    CV_CHECK(!eng.can_redo());
+    CV_CHECK(eng.undo().code() == ErrorCode::stack_underflow);
+    CV_CHECK_EQ(f.get("a"), std::string("1"));
 }
 
 CV_TEST(lamport_monotonic_and_idempotency_keys) {

@@ -622,6 +622,14 @@ Json VersionTree::to_json() const {
                 {"current_branch_id", current_branch_id_}};
 }
 
+Json VersionTree::branches_json() const {
+    Json branches = Json::array();
+    for (const auto& b : branches_) branches.push_back(::chronovault::to_json(b));
+    std::vector<std::string> arch(archived_.begin(), archived_.end());
+    std::sort(arch.begin(), arch.end());
+    return Json{{"branches", std::move(branches)}, {"archived_branch_ids", arch}};
+}
+
 Result<VersionTree> VersionTree::from_json(const Json& j) {
     auto bad = [](std::string m) { return err(ErrorCode::serialization_error, std::move(m)); };
     if (!j.is_object()) return bad("version tree must be an object");

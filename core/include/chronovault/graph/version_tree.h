@@ -142,6 +142,9 @@ public:
     // ---- integrity & persistence ---------------------------------------
     Status validate() const;
     Json to_json() const;
+    /// Branch part of to_json() only: {"branches":[all, incl. archived],
+    /// "archived_branch_ids":[...]}. O(branches); used by incremental journals.
+    Json branches_json() const;
     static Result<VersionTree> from_json(const Json& j);
 
 private:
