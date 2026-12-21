@@ -18,6 +18,9 @@ abstract class WorkspacePicker {
   Future<String> defaultWorkspace();
 }
 
+/// Virtual workspace root used by web preview builds (mock core only).
+const webDemoWorkspace = '/web-demo/ChronoVault';
+
 class PlatformWorkspacePicker implements WorkspacePicker {
   const PlatformWorkspacePicker();
 
@@ -35,6 +38,9 @@ class PlatformWorkspacePicker implements WorkspacePicker {
 
   @override
   Future<String> defaultWorkspace() async {
+    // The browser has no filesystem. Web is only a preview target that runs on
+    // the in-memory mock core, so a virtual path is enough.
+    if (kIsWeb) return webDemoWorkspace;
     final docs = await getApplicationDocumentsDirectory();
     final dir = Directory(p.join(docs.path, 'ChronoVault'));
     await dir.create(recursive: true);

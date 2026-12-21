@@ -85,7 +85,7 @@ flutter build web
 cd build/web && python3 -m http.server 8765   # then open http://localhost:8765
 ```
 
-Known limitation: on the web, the onboarding button "Use the app folder" does nothing, because there is no local folder to use. So you can't get past the first screen. Use a desktop or mobile target for real testing.
+On the web, "Use the app folder" opens a virtual demo workspace, since the browser has no filesystem. The core is the in-memory mock, so nothing is written to disk. Most screens are still placeholders until CV-08.
 
 ## 4. Supabase
 
