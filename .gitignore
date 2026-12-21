@@ -33,6 +33,7 @@ coverage/
 key.properties
 /compile_commands.json
 build-*/
+builds/
 
 # Supabase CLI local state
 supabase/.temp/
