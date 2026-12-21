@@ -45,10 +45,15 @@ Result<std::string> read_text(const fs::path& p) {
 
 std::string hash_of(const Bytes& b) { return content_hash(std::span<const std::uint8_t>(b.data(), b.size())); }
 
-std::string label_for(const Operation& op) {
+/// Display label of the version an operation creates. Not part of any hash.
+/// An undo reverts an ordinary operation; a redo reverts the undo's inverse.
+std::string label_for(const Operation& op, const std::unordered_map<std::string, Operation>& known) {
     std::string base = std::string(to_string(op.kind)) + " " + op.path;
     if (op.new_path) base += " -> " + *op.new_path;
-    return op.reverts_operation_id ? "revert: " + base : base;
+    if (!op.reverts_operation_id) return base;
+    auto it = known.find(*op.reverts_operation_id);
+    bool redo = it != known.end() && it->second.reverts_operation_id.has_value();
+    return (redo ? "redo: " : "undo: ") + base;
 }
 
 /// Applies the file-tree effect of `op` to `m`.
@@ -351,7 +356,7 @@ struct Workspace::Impl {
         nv.version_id = in.version_id;
         nv.lamport = in.lamport;
         nv.created_at = in.created_at;
-        nv.label = label_for(in);
+        nv.label = label_for(in, ops);
         auto added = tree->add_version(nv);
         CV_RETURN_IF_ERROR(added);
 
@@ -940,7 +945,7 @@ Result<Branch> Workspace::create_conflict_branch(const std::string& base_in, con
         v.parent_ids = {parent};
         v.branch_id = branch->id;
         v.operation_id = op.id;
-        v.label = label_for(op);
+        v.label = label_for(op, I.ops);
         v.lamport = op.lamport;
         v.created_at = op.created_at;
         auto r = I.tree->import_version(v);
