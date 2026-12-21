@@ -43,6 +43,7 @@ Each feature exposes ONE public page widget from ONE file. Later agents replace 
 | `/onboarding` (`?change=1` to re-pick) | `OnboardingPage` | `features/onboarding/onboarding_page.dart` | CV-07 (done) |
 | `/workspace` (shell tab "Files") | `WorkspacePage` | `features/workspace/workspace_page.dart` | CV-08 |
 | `/workspace/file?path=` (full screen) | `EditorPage(path)` | `features/editor/editor_page.dart` | CV-08 |
+| `/workspace/file-history?path=` (full screen) | `FileHistoryPage(path)` (time-travel scrubber) | `features/history/file_history_page.dart` | CV-19 |
 | `/history` (shell tab) | `HistoryPage` | `features/history/history_page.dart` | CV-08 |
 | `/compare?from=&to=` (full screen) | `ComparePage(fromVersionId, toVersionId)` | `features/compare/compare_page.dart` | CV-08 |
 | `/recovery` (shell tab) | `RecoveryPage` | `features/recovery/recovery_page.dart` | CV-08 |
@@ -50,11 +51,15 @@ Each feature exposes ONE public page widget from ONE file. Later agents replace 
 | `/sync` (shell tab) | `SyncPage` | `features/sync/sync_page.dart` | CV-10 |
 | `/sign-in` (full screen) | `SignInPage` | `features/auth/sign_in_page.dart` | CV-10 |
 | `/review?from=&to=` (full screen) | `ReviewPage(fromVersionId, toVersionId)` | `features/review/review_page.dart` | CV-13 |
-| `/settings` (shell tab) | `SettingsPage` | `features/settings/settings_page.dart` | CV-12 (minimal version exists) |
+| `/settings` (shell tab) | `SettingsPage` | `features/settings/settings_page.dart` | CV-12 |
 
 Navigate with `AppRoutes` (`lib/app/routes.dart`), e.g. `context.go(AppRoutes.compare(a, b))`. Router guard: until onboarding is done and a workspace is selected, every route redirects to `/onboarding`; `/` goes to `/workspace`.
 
 The shell (`lib/app/shell/`) shows a `NavigationRail` at widths >= 840 dp and a `NavigationBar` below. Full-screen routes (editor, compare, review, sign-in) use the root navigator and hide the shell. Pages bring their own `Scaffold`/`AppBar`. Use `Breakpoints.isWide(width)` / `WindowSize.of(context)` for adaptive layouts.
+
+## Implemented screens
+
+All pages listed above are implemented. Shared building blocks live in `features/common/core_ui.dart`: `AsyncBody`, error and empty states, `runCoreAction` (which maps `CoreException` to snackbars and keeps cancellation silent), `runWithProgress` (a modal dialog showing native progress events with a Cancel button), `UndoRedoButtons`, and the app-wide `CoreShortcuts` (Cmd/Ctrl+Z, Cmd/Ctrl+Shift+Z, Ctrl+Y). Cloud and AI review are described in [cloud.md](cloud.md).
 
 ## CoreService and the C ABI
 

@@ -212,7 +212,12 @@ void main() {
         s.createBranch('x', fromVersionId: 'missing'),
         _coreError(CoreErrorCode.notFound),
       );
-      // Committing now lands on the new branch without auto-branching.
+      // Like the native core, creating a branch does not switch to it.
+      expect(
+        (await s.history()).branchById((await s.history()).currentBranch)!.name,
+        'main',
+      );
+      await s.checkout(br.headVersionId);
       await s.execute(OperationRequest.edit('a', 'f'));
       final h = await s.history();
       expect(h.branches.length, 2);
@@ -240,8 +245,11 @@ void main() {
       final s = await _open();
       final a = await s.execute(OperationRequest.create('a', '1'));
       await s.execute(OperationRequest.create('b', '2'));
-      await s.restore(a.operation.versionId);
+      final last = await s.restore(a.operation.versionId);
       expect((await s.listFiles()).map((f) => f.path), ['a']);
+      // One operation per changed file, like the native core.
+      expect(last.kind, OperationKind.delete);
+      expect(last.path, 'b');
     });
   });
 

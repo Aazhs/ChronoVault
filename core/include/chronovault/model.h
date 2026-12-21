@@ -44,6 +44,10 @@ struct Operation {
     std::uint64_t lamport = 0;
     std::string created_at;  // RFC 3339 UTC, millisecond precision
     std::string idempotency_key;
+    /// CV-14: hash of the version this operation created, as claimed by the
+    /// device that recorded it. Not part of operation_hash(); importers
+    /// recompute it and reject a mismatch.
+    std::optional<std::string> version_hash;
 
     friend bool operator==(const Operation&, const Operation&) = default;
 };
@@ -57,6 +61,10 @@ struct Version {
     std::string label;
     std::uint64_t lamport = 0;
     std::string created_at;
+    /// CV-14 tamper-evident chain (see chronovault/integrity.h). Filled by
+    /// VersionTree on insert; never trusted from outside without recomputation.
+    std::optional<std::string> operation_hash;  // hash of the canonical operation record
+    std::optional<std::string> version_hash;    // chains id, lamport, operation_hash and parent hashes
 
     friend bool operator==(const Version&, const Version&) = default;
 };

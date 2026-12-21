@@ -12,44 +12,59 @@ The plan is designed for two developers working simultaneously. Each workstream 
 | CV-03 Version graph | ✅ Done | `core/src/graph`, `docs/core/graph.md` | `test_graph_*` (includes 100k-version perf) |
 | CV-04 Snapshot and integrity | ✅ Done | `core/src/snapshot`, `docs/core/snapshot.md` | `test_snapshot_*` |
 | CV-05 Offline sync engine | ✅ Done | `core/src/sync`, `docs/core/sync.md` | `test_sync_*` (two-device conflict simulation) |
-| CV-06 Native packaging and performance | ⏳ Not started | — | Next: C ABI implementation wiring ops+graph+snapshot+sync, benchmarks |
+| CV-06 Native packaging and performance | 🟡 CV-06a done, CV-06b next | `core/src/workspace`, `core/src/capi`, `docs/core/workspace.md` | CV-06a (engine wiring + C ABI, desktop): `test_workspace`, `test_capi`. CV-06b next: iOS/Android build integration, benchmarks, profiling |
 | CV-07 Flutter shell | ✅ Done | `app/`, `docs/app.md` | `flutter analyze` clean, `flutter test` 43 passing |
-| CV-08 Main user experience | ⏳ Not started | `app/lib/features/*` placeholders exist | — |
+| CV-08 Main user experience | ✅ Done | `app/lib/features/{workspace,editor,history,compare,recovery,stacks}`, `app/lib/features/common/core_ui.dart` | Widget tests in `app/test/features/`; runs on the real core |
 | CV-09 Supabase foundation | ✅ Done | `supabase/`, `docs/supabase.md` | `supabase/tests/run_local.sh`: 7/7 SQL suites |
-| CV-10 Auth and device sync UX | ⏳ Not started | — | — |
-| CV-11 FFI integration | ⏳ Not started | `CoreService` interface + mock ready | Depends on CV-06 C ABI implementation |
-| CV-12 Product hardening | ⏳ Not started | — | — |
-| CV-13 AI Version Review | ⏳ Not started | `version_reviews` table exists (CV-09) | — |
-| CV-14 Tamper-evident history | 🟢 Committed, not started | — | Add-on #1 |
+| CV-10 Auth and device sync UX | ✅ Done | `app/lib/cloud/`, `app/lib/features/{sync,auth}`, migration `20261221000009`, `docs/cloud.md` | `test/cloud/sync_engine_test.dart` (two real cores, fake server), SQL `09_sync_seq_members.sql`, `scripts/live_smoke.sh` (production, passed 2026-12-21) |
+| CV-11 FFI integration | ✅ Done | `app/lib/core/ffi/`, `app/lib/core/factory/`, `docs/cloud.md` | `test/core/ffi_core_service_test.dart` (10 tests against libchronovault) |
+| CV-12 Product hardening | 🟡 Partly done | Settings, crash-report hook (`app/lib/app/crash_reporting.dart`), shortcuts, CI (`.github/workflows/`) | Widget tests; CI on push. Open: ARB localization of the new screens, release signing, mobile packaging of libchronovault (with CV-06b) |
+| CV-13 AI Version Review | ✅ Done | `app/lib/review/`, `app/lib/features/review/`, `supabase/functions/review-version/` (Gemini) | `test/review/`, `deno test …/review_test.ts`, live smoke test (cache hit verified) |
+| CV-14 Tamper-evident history | ✅ Done | `core/include/chronovault/integrity.h`, `docs/core/integrity.md`, migration `20261221000008` | `test_foundation_integrity` (golden vectors), `test_graph_version_tree`, `test_workspace`, `cli_e2e`, SQL `08_version_hash.sql` |
 | CV-15 End-to-end encryption | 🟢 Committed, not started | `IBlobCipher` boundary exists (CV-04) | Add-on #2 |
-| CV-16 Delta sync stats | 🔵 Backlog | — | Add-on #3 |
-| CV-17 `cv` CLI | 🟢 Committed, not started | — | Add-on #4 |
+| CV-16 Delta sync stats | 🟡 App side done | Sync page shows bytes up/down per sync and per session | Core counters for snapshots still open (Developer 1) |
+| CV-17 `cv` CLI | ✅ Done | `core/tools/cv`, `docs/cli.md` | `cli_e2e` (two devices + conflict + tamper detection) |
 | CV-18 Auto-capture file watcher | 🟡 After M2 | — | Add-on #5 |
-| CV-19 Time-travel scrubber | 🔵 Backlog | — | Add-on #6 |
+| CV-19 Time-travel scrubber | ✅ Done | `app/lib/features/history/file_history_page.dart`, `CoreService.readTextAt` | Widget test in `app/test/features/` |
 | CV-20 Structure-aware diffs | 🔵 Backlog | — | Add-on #7 |
 | CV-21 Natural-language history search | ⚪ Later | — | Add-on #8 |
 | CV-22 Retention and storage dashboard | ⚪ Later | — | Add-on #9 |
-| M2–M4 | ⏳ Pending | — | — |
+| M2 Local vertical slice | ✅ Done | Flutter UI on the real core | FFI tests + widget tests |
+| M3 Cloud vertical slice | ✅ Done | Supabase project `chronovault` | `scripts/live_smoke.sh`: auth, upload, second device, history + content download, conflict as branch |
+| M3.5 Explainable history | ✅ Done | Compare + AI review | Works with AI off (consent off, or offline heuristic reviewer) |
+| M4 Release candidate | ⏳ Pending | — | Needs CV-06b packaging, signing, cross-platform runs |
 
 Legend: 🟢 committed to now, 🟡 after M2 if on schedule, 🔵 high-impact backlog, ⚪ nice to have later.
 
-Setup and run instructions for everything are in [docs/getting-started.md](docs/getting-started.md).
+Setup and run instructions for everything are in [docs/getting-started.md](docs/getting-started.md). Cloud, sync, AI review and deployment: [docs/cloud.md](docs/cloud.md).
+
+**Open items for Developer 1 found during Dev-2 integration:** (1) blob transfer in the C ABI (`cv_blob_get`/`cv_blob_put` or similar), so a device can check out remote versions whose content it never had; the app works around it by moving content through the working tree, verified by hash (docs/cloud.md); (2) CV-15 encryption before blobs leave the device; (3) CV-06b mobile packaging so iOS/Android load libchronovault (desktop and tests work today).
 
 **How to verify:**
 
-- C++ core: `cmake -S . -B build -DCV_WARNINGS_AS_ERRORS=ON && cmake --build build -j && ctest --test-dir build`. 15 test executables also pass under ASan and UBSan.
+- C++ core: `cmake -S . -B build -DCV_WARNINGS_AS_ERRORS=ON && cmake --build build -j && ctest --test-dir build`. 19 tests (18 executables + `cli_e2e`) also pass under ASan and UBSan (`-DCV_SANITIZE=ON`).
 - Flutter: `cd app && flutter analyze && flutter test`
-- SQL: `CV_START_TEMP_CLUSTER=1 bash supabase/tests/run_local.sh`
+- SQL: `CV_START_TEMP_CLUSTER=1 bash supabase/tests/run_local.sh` (8 suites)
 
 **Known follow-ups from the first batch** (pick up with CV-06 and CV-11):
 
-- **Wire the engine.** `ops::HistoryHooks` (head version, lamport, `on_applied`, `content_hash_at`) and `sync::IHistorySink` need to be connected to `graph::VersionTree`. Share one `sync::LamportClock` between ops and sync.
+- ~~**Wire the engine.**~~ Done in CV-06a (`Workspace`: hooks, `IHistorySink`, one shared `LamportClock`).
+- **Blob transfer (needed for M3).** `cv_sync_import` records remote operations in history, but the ABI cannot move file content yet, so a pulled change only reaches the working folder if its blob is already local. Add blob export/import calls (with CV-15 encryption) before the cloud vertical slice.
 - **Large files.** `IWorkspaceFs` has no streaming read or write, so whole files are loaded into memory. Add streaming before supporting very large files.
 - **Garbage collection.** `IContentStore` has no delete or list, so there is no GC for orphaned chunks.
 - **Encryption.** Only `NullCipher` and the test-only `XorTestCipher` exist. Production needs a platform AEAD.
 - **Diff and branch metadata.** Diff hunks may contain git-style `\ No newline at end of file` lines, so the UI must tolerate them. Branch archival is persisted as `archived_branch_ids` in the tree JSON. The schema has no field for it yet.
 - **Contract additions.** Supabase `push_operations` accepts optional `branch_id`, `label` and `manifest_id`, and `pull_operations` returns `branch_id`. These are additive. Real-Supabase-only behaviour still needs checking: Storage keys containing `:`, Realtime, PostgREST `"limit"` argument, service-role bypass.
 - **Flutter.** `CoreService` adds `listFiles` and `readFile`, which are not in the C ABI. The real adapter implements them with `dart:io`. The Android folder picker path needs a device check on Android 11 and later.
+
+**Notes for CV-11** (behaviour of the real core that the mock differs from):
+
+- `cv_engine_open_workspace` (new) takes the shared `workspace_id`. Use it instead of `cv_engine_open`, so that every device derives the same root version.
+- The first operation at the root has `parent_version_id: null`, per the contract. The root version is client-only.
+- `cv_branch_create` does **not** switch branches (the mock does, like `git checkout -b`). Follow it with `cv_checkout(branch.head_version_id)`.
+- `cv_restore` records **one operation per changed file** (`restore`, or `delete` for a file absent from that version) and returns `{"operation": last, "operations": [...]}`. The mock records a single multi-file operation with path `.`, which the core's path rules reject.
+- `cv_checkout` returns `conflict` instead of overwriting unrecorded local edits. `cv_undo`/`cv_redo` return `conflict` if the file changed since the operation.
+- New optional JSON fields: `Operation.version_hash`, `Version.operation_hash`, `Version.version_hash`. New results: `WorkspaceInfo`, `VerifyResult` (`contracts/operation.schema.json`).
 
 ## Working agreement
 

@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n/app_localizations.dart';
+import '../features/common/core_ui.dart';
 import 'providers.dart';
 import 'router.dart';
 import 'theme.dart';
@@ -19,6 +20,8 @@ class ChronoVaultApp extends ConsumerWidget {
       routerConfig: ref.watch(routerProvider),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
+      builder: (context, child) =>
+          CoreShortcuts(child: child ?? const SizedBox.shrink()),
     );
   }
 }

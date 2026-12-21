@@ -43,7 +43,7 @@ std::string format_time_rfc3339(TimeMs t) {
     std::int64_t y;
     unsigned m, d;
     civil_from_days(days, y, m, d);
-    char buf[48];
+    char buf[128];  // sized for the worst case GCC -Wformat-truncation computes
     std::snprintf(buf, sizeof buf, "%04lld-%02u-%02uT%02lld:%02lld:%02lld.%03lldZ", static_cast<long long>(y), m, d,
                   static_cast<long long>(rem / 3600000), static_cast<long long>(rem / 60000 % 60),
                   static_cast<long long>(rem / 1000 % 60), static_cast<long long>(rem % 1000));

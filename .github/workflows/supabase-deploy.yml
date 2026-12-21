@@ -1,0 +1,30 @@
+name: Deploy Supabase
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    # Secrets live in the `production` environment, which only main can deploy from.
+    environment: production
+    concurrency: supabase-deploy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 3.7.0
+      - name: Link project, apply migrations and deploy review function
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: |
+          supabase link --project-ref "$SUPABASE_PROJECT_REF" --yes
+          # CLI 3.x targets the local stack unless --remote is given, and
+          # hosted changes need --yes in non-interactive runs.
+          supabase db push --remote --yes
+          supabase functions deploy review-version --remote="$SUPABASE_PROJECT_REF" --use-api --yes

@@ -1,5 +1,7 @@
 #include "chronovault/graph/version_tree.h"
 
+#include "chronovault/integrity.h"
+#include "chronovault/sha256.h"
 #include "chronovault/uuid.h"
 
 #include <algorithm>
@@ -47,6 +49,7 @@ Result<VersionTree> VersionTree::create_root(const RootOptions& o) {
     v.label = o.label;
     v.lamport = 0;
     v.created_at = ts;
+    v.version_hash = compute_version_hash(v, {});
     b.name = o.branch_name;
     b.head_version_id = v.id;
     b.origin = BranchOrigin::main;
@@ -160,6 +163,22 @@ Result<AddVersionResult> VersionTree::add_version(const NewVersion& req) {
     if (req.manifest_id && !Uuid::is_valid(*req.manifest_id)) return err(ErrorCode::invalid_argument, "invalid manifest id");
     if (req.operation_id && !Uuid::is_valid(*req.operation_id)) return err(ErrorCode::invalid_argument, "invalid operation id");
 
+    if (req.operation_hash && !is_valid_content_hash(*req.operation_hash))
+        return err(ErrorCode::invalid_argument, "invalid operation hash");
+
+    // CV-14: the hash depends only on fields known now, so a wrong claim is
+    // rejected before anything (branch, head) changes.
+    Version hashed;
+    hashed.id = id;
+    hashed.parent_ids = parents;
+    hashed.operation_id = req.operation_id;
+    hashed.operation_hash = req.operation_hash;
+    hashed.lamport = lamport;
+    auto vhash = expected_version_hash(hashed);
+    CV_RETURN_IF_ERROR(vhash);
+    if (req.expected_version_hash && *req.expected_version_hash != *vhash)
+        return err(ErrorCode::integrity_failure, "version " + id + ": hash does not match its claimed version_hash");
+
     std::string ts = req.created_at.empty() ? now_rfc3339() : req.created_at;
     AddVersionResult result;
 
@@ -193,6 +212,8 @@ Result<AddVersionResult> VersionTree::add_version(const NewVersion& req) {
     v.label = req.label;
     v.lamport = lamport;
     v.created_at = ts;
+    v.operation_hash = req.operation_hash;
+    v.version_hash = *vhash;
     insert_node(v);
     head_id_ = id;
     current_branch_id_ = branch_id;
@@ -268,7 +289,10 @@ Result<bool> VersionTree::import_version(const Version& in, const std::optional<
     if (auto it = index_.find(*id); it != index_.end()) {
         Version norm = in;
         norm.id = *id;
-        if (nodes_[it->second].version == norm) return false;
+        const Version& have = nodes_[it->second].version;
+        if (!norm.operation_hash) norm.operation_hash = have.operation_hash;  // absent claims are not a difference
+        if (!norm.version_hash) norm.version_hash = have.version_hash;
+        if (have == norm) return false;
         return err(ErrorCode::integrity_failure, "version " + *id + " already exists with different content");
     }
     Version v = in;
@@ -291,6 +315,13 @@ Result<bool> VersionTree::import_version(const Version& in, const std::optional<
     auto bn = normalize_id(v.branch_id);
     if (!bn) return err(ErrorCode::integrity_failure, "imported version has an invalid branch id");
     v.branch_id = *bn;
+    if (v.operation_hash && !is_valid_content_hash(*v.operation_hash))
+        return err(ErrorCode::integrity_failure, "imported version has an invalid operation hash");
+    auto vhash = expected_version_hash(v);
+    CV_RETURN_IF_ERROR(vhash);
+    if (v.version_hash && *v.version_hash != *vhash)
+        return err(ErrorCode::integrity_failure, "imported version " + v.id + " does not match its version_hash");
+    v.version_hash = *vhash;
 
     std::optional<Branch> add_branch;
     if (!branch_index_.count(v.branch_id)) {
@@ -602,6 +633,30 @@ Status VersionTree::validate() const {
     auto cb = branch_index_.find(current_branch_id_);
     if (cb == branch_index_.end() || is_archived(current_branch_id_))
         return err(ErrorCode::integrity_failure, "current branch missing or archived");
+    return verify_chain();
+}
+
+Result<std::string> VersionTree::expected_version_hash(const Version& v) const {
+    std::vector<std::string> parent_hashes;
+    for (const auto& p : v.parent_ids) {
+        const Version* pv = find_version(p);
+        if (!pv) return err(ErrorCode::integrity_failure, "missing parent " + p + " of " + v.id);
+        if (!pv->version_hash) return err(ErrorCode::integrity_failure, "parent " + p + " has no version_hash");
+        parent_hashes.push_back(*pv->version_hash);
+    }
+    return compute_version_hash(v, std::move(parent_hashes));
+}
+
+Status VersionTree::verify_chain() const {
+    // nodes_ is topological, so each parent is verified before its children.
+    for (const auto& n : nodes_) {
+        const Version& v = n.version;
+        if (!v.version_hash) return err(ErrorCode::integrity_failure, "version " + v.id + " has no version_hash");
+        std::vector<std::string> parent_hashes;
+        for (std::uint8_t k = 0; k < n.parent_count; ++k) parent_hashes.push_back(*nodes_[n.parent[k]].version.version_hash);
+        if (compute_version_hash(v, std::move(parent_hashes)) != *v.version_hash)
+            return err(ErrorCode::integrity_failure, "hash chain broken at version " + v.id);
+    }
     return {};
 }
 
@@ -614,7 +669,7 @@ Json VersionTree::to_json() const {
     for (const auto& b : branches_) branches.push_back(::chronovault::to_json(b));
     std::vector<std::string> arch(archived_.begin(), archived_.end());
     std::sort(arch.begin(), arch.end());
-    return Json{{"format_version", 1},
+    return Json{{"format_version", 2},
                 {"versions", std::move(versions)},
                 {"branches", std::move(branches)},
                 {"archived_branch_ids", arch},
@@ -622,11 +677,22 @@ Json VersionTree::to_json() const {
                 {"current_branch_id", current_branch_id_}};
 }
 
+Json VersionTree::branches_json() const {
+    Json branches = Json::array();
+    for (const auto& b : branches_) branches.push_back(::chronovault::to_json(b));
+    std::vector<std::string> arch(archived_.begin(), archived_.end());
+    std::sort(arch.begin(), arch.end());
+    return Json{{"branches", std::move(branches)}, {"archived_branch_ids", arch}};
+}
+
 Result<VersionTree> VersionTree::from_json(const Json& j) {
     auto bad = [](std::string m) { return err(ErrorCode::serialization_error, std::move(m)); };
     if (!j.is_object()) return bad("version tree must be an object");
-    if (!j.contains("format_version") || !j["format_version"].is_number_integer() || j["format_version"].get<int>() != 1)
+    // 1 = before CV-14 (no hashes; upgraded on load), 2 = every version hashed.
+    if (!j.contains("format_version") || !j["format_version"].is_number_integer() ||
+        (j["format_version"].get<int>() != 1 && j["format_version"].get<int>() != 2))
         return err(ErrorCode::unsupported, "unsupported version tree format");
+    const bool legacy = j["format_version"].get<int>() == 1;
     for (const char* k : {"versions", "branches"})
         if (!j.contains(k) || !j[k].is_array()) return bad(std::string("missing array: ") + k);
     for (const char* k : {"head_version_id", "current_branch_id"})
@@ -671,7 +737,19 @@ Result<VersionTree> VersionTree::from_json(const Json& j) {
     if (order.size() != raw.size()) return err(ErrorCode::cycle_detected, "version graph contains a cycle");
 
     VersionTree t;
-    for (auto i : order) t.insert_node(raw[i]);
+    for (auto i : order) {
+        Version& v = raw[i];
+        // Parents were inserted (and hash-checked) before their children.
+        auto expected = t.expected_version_hash(v);
+        CV_RETURN_IF_ERROR(expected);
+        if (!v.version_hash) {
+            if (!legacy) return err(ErrorCode::integrity_failure, "version " + v.id + " has no version_hash");
+            v.version_hash = *expected;  // one-time upgrade of a pre-CV-14 tree
+        } else if (*v.version_hash != *expected) {
+            return err(ErrorCode::integrity_failure, "hash chain broken at version " + v.id);
+        }
+        t.insert_node(v);
+    }
 
     for (const auto& bj : j["branches"]) {
         auto b = branch_from_json(bj);

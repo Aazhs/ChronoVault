@@ -115,6 +115,7 @@ class Operation with JsonEquatable {
     this.afterHash,
     this.restoreFromVersionId,
     this.revertsOperationId,
+    this.versionHash,
   });
 
   factory Operation.fromJson(Json json) => Operation(
@@ -136,6 +137,7 @@ class Operation with JsonEquatable {
     lamport: requireField<int>(json, 'lamport'),
     createdAt: parseTimestamp(json['created_at'], 'created_at'),
     idempotencyKey: requireField<String>(json, 'idempotency_key'),
+    versionHash: optionalField<String>(json, 'version_hash'),
   );
 
   final String id;
@@ -160,6 +162,10 @@ class Operation with JsonEquatable {
 
   /// `<device_id>:<lamport>`.
   final String idempotencyKey;
+
+  /// Tamper-evident hash of the version this operation created (CV-14).
+  /// Optional: older clients and the mock may omit it.
+  final String? versionHash;
 
   OperationSummary get summary => OperationSummary(
     id: id,
@@ -187,6 +193,7 @@ class Operation with JsonEquatable {
           'lamport': lamport,
           'created_at': formatTimestamp(createdAt),
           'idempotency_key': idempotencyKey,
+          'version_hash': versionHash,
         })
         // The schema allows explicit nulls for these; the core emits them.
         ..putIfAbsent('parent_version_id', () => null)

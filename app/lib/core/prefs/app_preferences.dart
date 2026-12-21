@@ -19,6 +19,18 @@ abstract class AppPreferences {
   /// Opt-in consent for AI Version Review (CV-13). Defaults to false.
   bool get aiReviewConsent;
   Future<void> setAiReviewConsent(bool consent);
+
+  /// Cloud workspace id a local folder is linked to (CV-10), or null.
+  String? linkedWorkspaceId(String workspaceRoot);
+  Future<void> setLinkedWorkspaceId(String workspaceRoot, String? id);
+
+  /// Last pulled `server_seq` per cloud workspace (CV-10).
+  int pullCursor(String workspaceId);
+  Future<void> setPullCursor(String workspaceId, int seq);
+
+  /// Sync automatically (on changes, realtime and reconnect). Default true.
+  bool get autoSync;
+  Future<void> setAutoSync(bool value);
 }
 
 class SharedPreferencesAppPreferences implements AppPreferences {
@@ -68,6 +80,30 @@ class SharedPreferencesAppPreferences implements AppPreferences {
   @override
   Future<void> setAiReviewConsent(bool consent) =>
       _prefs.setBool(keyAiReviewConsent, consent);
+
+  @override
+  String? linkedWorkspaceId(String workspaceRoot) =>
+      _prefs.getString('linked_ws:$workspaceRoot');
+
+  @override
+  Future<void> setLinkedWorkspaceId(String workspaceRoot, String? id) =>
+      id == null
+      ? _prefs.remove('linked_ws:$workspaceRoot')
+      : _prefs.setString('linked_ws:$workspaceRoot', id);
+
+  @override
+  int pullCursor(String workspaceId) =>
+      _prefs.getInt('pull_cursor:$workspaceId') ?? 0;
+
+  @override
+  Future<void> setPullCursor(String workspaceId, int seq) =>
+      _prefs.setInt('pull_cursor:$workspaceId', seq);
+
+  @override
+  bool get autoSync => _prefs.getBool('auto_sync') ?? true;
+
+  @override
+  Future<void> setAutoSync(bool value) => _prefs.setBool('auto_sync', value);
 }
 
 /// In-memory fake for tests and the default provider value.
@@ -97,4 +133,22 @@ class InMemoryAppPreferences implements AppPreferences {
   @override
   Future<void> setAiReviewConsent(bool consent) async =>
       aiReviewConsent = consent;
+
+  final Map<String, String> linked = {};
+  final Map<String, int> cursors = {};
+  @override
+  bool autoSync = true;
+
+  @override
+  String? linkedWorkspaceId(String workspaceRoot) => linked[workspaceRoot];
+  @override
+  Future<void> setLinkedWorkspaceId(String workspaceRoot, String? id) async =>
+      id == null ? linked.remove(workspaceRoot) : linked[workspaceRoot] = id;
+  @override
+  int pullCursor(String workspaceId) => cursors[workspaceId] ?? 0;
+  @override
+  Future<void> setPullCursor(String workspaceId, int seq) async =>
+      cursors[workspaceId] = seq;
+  @override
+  Future<void> setAutoSync(bool value) async => autoSync = value;
 }

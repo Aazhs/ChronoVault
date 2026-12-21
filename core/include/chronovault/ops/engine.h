@@ -90,13 +90,22 @@ public:
 
     /// Pops the undo stack and applies its inverse as a new Operation with
     /// reverts_operation_id = undone id; the original moves to the redo stack.
-    /// Empty stack -> stack_underflow. On failure both stacks are unchanged.
+    /// Empty stack -> stack_underflow. If the workspace no longer matches the
+    /// state the operation produced (the file was changed outside the engine,
+    /// by a sync import or a checkout), undo refuses with `conflict` instead of
+    /// overwriting newer content. On failure both stacks are unchanged.
     Result<Operation> undo();
 
     /// Pops the redo stack and re-applies it as a new Operation with
     /// reverts_operation_id = id of the inverse op; the original moves back
-    /// to the undo stack. Empty stack -> stack_underflow.
+    /// to the undo stack. Empty stack -> stack_underflow. Like undo, refuses
+    /// with `conflict` if the workspace no longer matches the state the
+    /// operation was originally applied to.
     Result<Operation> redo();
+
+    /// Empties both stacks (history is untouched). Used when head moves to an
+    /// unrelated version (checkout), where stale entries no longer apply.
+    void clear_stacks();
 
     bool can_undo() const;
     bool can_redo() const;
@@ -116,6 +125,9 @@ private:
     Result<std::unique_ptr<Command>> build_inverse(const Operation& op) const;
     Result<std::unique_ptr<Command>> build_reapply(const Operation& op) const;
     Result<Bytes> blob(const std::optional<std::string>& hash) const;
+    /// conflict unless the workspace holds exactly the state `op` produced
+    /// (`after` = true) or the state it was applied to (`after` = false).
+    Status require_state(const Operation& op, bool after) const;
 
     IWorkspaceFs& fs_;
     IContentStore& store_;

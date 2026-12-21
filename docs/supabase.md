@@ -77,6 +77,11 @@ Operations are contract JSON (null fields explicit, ms-precision UTC timestamps)
 
 Supabase client example: `supabase.rpc('pull_operations', params: {'ws': id, 'since_lamport': 0, 'limit': 500})`.
 
+### `version_hash` (CV-14, migration `20261221000008`)
+Operations may carry the contract field `version_hash` (the tamper-evident hash of the version they created; see `docs/core/integrity.md`). `push_operations` stores it in `operations.version_hash` and `versions.version_hash`, and `pull_operations` returns it when present. A malformed value is `rejected` with `invalid_argument`. Operations without it are still accepted (older clients). The column is **write-once for everyone, including the service role**. The service role may only fill in a missing hash. Server-side recomputation is a follow-up.
+
+The first operation a device applies at the workspace root has `parent_version_id: null`. The root version exists only on clients.
+
 ## Running the tests locally (no Docker, no Supabase CLI)
 
 Needs a PostgreSQL 14+ server with a superuser (the script creates roles `anon`, `authenticated`, `service_role`) and `psql`:
@@ -87,7 +92,7 @@ CV_START_TEMP_CLUSTER=1 supabase/tests/run_local.sh
 ```
 It creates a `cv_test_<random>` database, loads `tests/stubs/supabase_stubs.sql` (TEST-ONLY stand-ins for `auth`, `storage`, roles, publication), the migrations, helpers and `seed.sql`, runs `tests/NN_*.sql` (each in a rolled-back transaction, simulating users via `cvt.as_user(uuid)` = `set role authenticated` + `request.jwt.claims`), prints PASS/FAIL, and drops the database. Roles are cluster-wide and left in place.
 
-Coverage: RLS isolation, roles, member management, device ownership, immutability, path/hash/lamport CHECKs, composite FKs, manifests, push idempotency, pull ordering/paging, review uniqueness, storage policies, seed round-trip.
+Coverage: RLS isolation, roles, member management, device ownership, immutability, path/hash/lamport CHECKs, composite FKs, manifests, push idempotency, pull ordering/paging, review uniqueness, storage policies, seed round-trip, version_hash storage/pull/write-once (08).
 
 ## Applying with the Supabase CLI
 ```sh

@@ -34,7 +34,7 @@
         "kind": { "$ref": "#/$defs/OperationKind" },
         "path": { "$ref": "#/$defs/RelPath" },
         "new_path": { "$ref": "#/$defs/RelPath" },
-        "parent_version_id": { "oneOf": [{ "$ref": "#/$defs/Uuid" }, { "type": "null" }], "description": "Version the operation was applied on top of; null only for the first operation of a workspace." },
+        "parent_version_id": { "oneOf": [{ "$ref": "#/$defs/Uuid" }, { "type": "null" }], "description": "Version the operation was applied on top of; null when applied at the workspace root (the root version is derived from the workspace id on every client and never stored on the server)." },
         "version_id": { "$ref": "#/$defs/Uuid", "description": "Version created by applying this operation." },
         "before_hash": { "oneOf": [{ "$ref": "#/$defs/ContentHash" }, { "type": "null" }], "description": "Content hash of `path` before the operation (null if it did not exist)." },
         "after_hash": { "oneOf": [{ "$ref": "#/$defs/ContentHash" }, { "type": "null" }], "description": "Content hash of the resulting file (null after delete)." },
@@ -42,7 +42,8 @@
         "reverts_operation_id": { "$ref": "#/$defs/Uuid", "description": "Set when this operation is the inverse produced by undo (or the re-application produced by redo)." },
         "lamport": { "type": "integer", "minimum": 1 },
         "created_at": { "$ref": "#/$defs/Timestamp" },
-        "idempotency_key": { "type": "string", "description": "<device_id>:<lamport>. Server rejects duplicates." }
+        "idempotency_key": { "type": "string", "description": "<device_id>:<lamport>. Server rejects duplicates." },
+        "version_hash": { "$ref": "#/$defs/ContentHash", "description": "CV-14 (optional). Hash of the version this operation created, computed by the recording device (core/include/chronovault/integrity.h). Not part of the operation's own hash. Importers recompute it and reject a mismatch with integrity_failure." }
       }
     },
 
@@ -81,7 +82,9 @@
         "manifest_id": { "oneOf": [{ "$ref": "#/$defs/Uuid" }, { "type": "null" }] },
         "label": { "type": "string" },
         "lamport": { "type": "integer", "minimum": 0 },
-        "created_at": { "$ref": "#/$defs/Timestamp" }
+        "created_at": { "$ref": "#/$defs/Timestamp" },
+        "operation_hash": { "$ref": "#/$defs/ContentHash", "description": "CV-14 (optional). sha256 of the canonical record of the operation that created this version." },
+        "version_hash": { "$ref": "#/$defs/ContentHash", "description": "CV-14 (optional). Tamper-evident chain hash over id, lamport, operation_id, operation_hash and the sorted parent version_hashes. label, branch_id and created_at are not hashed." }
       }
     },
 
@@ -182,6 +185,45 @@
         "state": { "enum": ["pending", "in_flight", "failed", "acked"] },
         "next_attempt_at": { "$ref": "#/$defs/Timestamp" },
         "last_error": { "type": "string" }
+      }
+    },
+
+    "WorkspaceInfo": {
+      "description": "CV-06: cv_engine_open_workspace / cv_workspace_info result.",
+      "type": "object",
+      "required": ["abi_version", "workspace_id", "device_id", "workspace_root", "state_dir", "root_version_id", "head", "current_branch", "version_count", "pending_count"],
+      "properties": {
+        "abi_version": { "type": "integer" },
+        "workspace_id": { "$ref": "#/$defs/Uuid" },
+        "device_id": { "$ref": "#/$defs/Uuid" },
+        "workspace_root": { "type": "string" },
+        "state_dir": { "type": "string" },
+        "root_version_id": { "$ref": "#/$defs/Uuid", "description": "Derived from workspace_id; identical on every device." },
+        "head": { "$ref": "#/$defs/Uuid" },
+        "current_branch": { "$ref": "#/$defs/Uuid" },
+        "version_count": { "type": "integer", "minimum": 1 },
+        "pending_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+
+    "RestoreResult": {
+      "description": "cv_restore result. `operations` (one per changed file) was added in CV-06; `operation` is the last of them.",
+      "type": "object",
+      "required": ["operation"],
+      "properties": {
+        "operation": { "$ref": "#/$defs/Operation" },
+        "operations": { "type": "array", "items": { "$ref": "#/$defs/Operation" } }
+      }
+    },
+
+    "VerifyResult": {
+      "description": "CV-14: cv_verify result. A broken chain is an ErrorResponse with code integrity_failure.",
+      "type": "object",
+      "required": ["ok", "versions", "operations"],
+      "properties": {
+        "ok": { "const": true },
+        "versions": { "type": "integer", "minimum": 1 },
+        "operations": { "type": "integer", "minimum": 0 }
       }
     },
 

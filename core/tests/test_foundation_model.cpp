@@ -58,7 +58,7 @@ CV_TEST(operation_request_validation) {
 
 CV_TEST(version_and_branch_roundtrip) {
     Version v{"7c1e9a2b-3d4f-4e5a-9b6c-7d8e9f0a1b2c", {"8d2f0b3c-4e5a-4f6b-8c7d-8e9f0a1b2c3d"},
-              "5d2b8f0a-1c3e-4f6a-8b9d-0e1f2a3b4c5d", std::nullopt, std::nullopt, "init", 3, now_rfc3339()};
+              "5d2b8f0a-1c3e-4f6a-8b9d-0e1f2a3b4c5d", std::nullopt, std::nullopt, "init", 3, now_rfc3339(), std::nullopt, std::nullopt};
     auto v2 = version_from_json(to_json(v));
     CV_REQUIRE(v2.ok());
     CV_CHECK(*v2 == v);

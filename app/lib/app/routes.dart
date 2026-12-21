@@ -6,6 +6,7 @@ class AppRoutes {
   static const onboarding = '/onboarding';
   static const workspace = '/workspace';
   static const editorBase = '/workspace/file';
+  static const fileHistoryBase = '/workspace/file-history';
   static const history = '/history';
   static const compareBase = '/compare';
   static const recovery = '/recovery';
@@ -22,6 +23,9 @@ class AppRoutes {
 
   static String editor(String path) =>
       Uri(path: editorBase, queryParameters: {'path': path}).toString();
+
+  static String fileHistory(String path) =>
+      Uri(path: fileHistoryBase, queryParameters: {'path': path}).toString();
 
   static String compare(String fromVersionId, String toVersionId) => Uri(
     path: compareBase,

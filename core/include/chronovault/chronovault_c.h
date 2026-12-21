@@ -82,6 +82,20 @@ CV_API cv_status cv_engine_open(const char* workspace_root, const char* state_di
                                 const char* device_id, cv_engine** out_engine);
 CV_API void cv_engine_close(cv_engine* engine);
 
+/* Added in CV-06 (compatible extension, CV_ABI_VERSION stays 1).
+ * Like cv_engine_open, but binds the state dir to `workspace_id` (UUID shared
+ * by every device of the workspace; NULL/"" = reuse the stored id, or create
+ * one for a new state dir). A state dir already bound to another workspace is
+ * CV_ERR_INVALID_ARGUMENT. On a new state dir, files already in the workspace
+ * are recorded as `create` operations. out_json (may be NULL) receives
+ * WorkspaceInfo (see cv_workspace_info) on success or an error JSON. */
+CV_API cv_status cv_engine_open_workspace(const char* workspace_root, const char* state_dir,
+                                          const char* device_id, const char* workspace_id,
+                                          cv_engine** out_engine, char** out_json);
+/* Result: WorkspaceInfo {"abi_version","workspace_id","device_id","workspace_root",
+ * "state_dir","root_version_id","head","current_branch","version_count","pending_count"} */
+CV_API cv_status cv_workspace_info(cv_engine* engine, char** out_json);
+
 /* ---- Operations / undo / redo (CV-02) --------------------------------- */
 /* operation_json: contracts/operation.schema.json "OperationRequest".
  * Result: {"operation": Operation, "stacks": StackState} */
@@ -107,7 +121,10 @@ CV_API cv_status cv_checkout(cv_engine* engine, const char* version_id,
 CV_API cv_status cv_compare(cv_engine* engine, const char* version_a,
                             const char* version_b, char** out_json);
 /* Restores `path` (NULL = whole workspace) as it was in version_id, recorded as
- * a new operation (never destroys history). Result: {"operation": Operation} */
+ * new operations (never destroys history). Each changed file is one operation
+ * (restore, or delete when the file is absent from that version).
+ * Result: {"operation": Operation (the last one), "operations": [Operation...]}.
+ * Nothing to change -> CV_ERR_INVALID_STATE. */
 CV_API cv_status cv_restore(cv_engine* engine, const char* version_id, const char* path,
                             cv_cancel_token* cancel, cv_progress_fn progress,
                             void* user_data, char** out_json);
@@ -125,6 +142,12 @@ CV_API cv_status cv_sync_ack(cv_engine* engine, const char* ids_json, char** out
 /* Imports remote operations: [Operation...]. Divergent ones become branches.
  * Result: {"imported":n,"skipped":n,"conflict_branches":[Branch...]} */
 CV_API cv_status cv_sync_import(cv_engine* engine, const char* operations_json, char** out_json);
+
+/* ---- Integrity (CV-14) ------------------------------------------------ */
+/* Re-verifies the whole history: graph invariants, operation/version links and
+ * the tamper-evident version hash chain. Result: {"ok":true,"versions":n,
+ * "operations":n}; a broken chain is CV_ERR_INTEGRITY with the first problem. */
+CV_API cv_status cv_verify(cv_engine* engine, char** out_json);
 
 /* ---- Diagnostics ------------------------------------------------------ */
 /* Installs a log sink (NULL disables). level: 0 trace .. 4 error. */

@@ -14,7 +14,9 @@
 //  - active branch names are unique and 1..128 bytes; heads and bases exist;
 //  - versions are immutable: there is no API to modify or remove one;
 //  - branches are never silently dropped: delete_branch only *archives* a
-//    branch whose head stays reachable from another active branch.
+//    branch whose head stays reachable from another active branch;
+//  - CV-14: every version carries version_hash, computed on insert from its
+//    operation_hash and its parents' hashes; imports and loads recompute it.
 //
 // Branch-on-commit: add_version() on a branch whose head is not the version's
 // parent (user checked out an older version, then changed something) never
@@ -56,6 +58,12 @@ struct NewVersion {
     std::uint64_t lamport = 0;            // 0 => max(parent lamport) + 1
     std::string version_id;               // empty => generated (explicit ids are for sync/tests)
     std::string created_at;               // empty => now
+    /// CV-14: hash of the operation record (chronovault/integrity.h). Bound
+    /// into version_hash; empty only for versions without an operation.
+    std::optional<std::string> operation_hash;
+    /// CV-14: if set, add_version fails with integrity_failure (changing
+    /// nothing) unless the computed version_hash equals it.
+    std::optional<std::string> expected_version_hash;
 };
 
 struct AddVersionResult {
@@ -140,8 +148,19 @@ public:
     Result<std::vector<std::string>> branches_containing(std::string_view version_id) const;
 
     // ---- integrity & persistence ---------------------------------------
+    /// Structural invariants plus verify_chain().
     Status validate() const;
+    /// CV-14: recomputes every version_hash from its operation_hash and its
+    /// parents' hashes (topological order); integrity_failure on the first
+    /// mismatch or missing hash.
+    Status verify_chain() const;
+    /// The version_hash a version with these fields would get under `parent_ids`
+    /// (which must exist). Used to check a remote claim before inserting.
+    Result<std::string> expected_version_hash(const Version& v) const;
     Json to_json() const;
+    /// Branch part of to_json() only: {"branches":[all, incl. archived],
+    /// "archived_branch_ids":[...]}. O(branches); used by incremental journals.
+    Json branches_json() const;
     static Result<VersionTree> from_json(const Json& j);
 
 private:

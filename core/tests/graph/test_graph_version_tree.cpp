@@ -1,4 +1,5 @@
 #include "chronovault/graph/version_tree.h"
+#include "chronovault/integrity.h"
 #include "chronovault/uuid.h"
 #include "test_harness.h"
 
@@ -387,7 +388,7 @@ CV_TEST(json_corruption_rejected) {
     }
     {
         Json j = good;
-        j["format_version"] = 2;
+        j["format_version"] = 99;
         CV_CHECK(VersionTree::from_json(j).code() == ErrorCode::unsupported);
     }
     {  // missing parent
@@ -451,6 +452,105 @@ CV_TEST(json_corruption_rejected) {
         CV_REQUIRE(r.ok());
         CV_CHECK_EQ(r->root_id(), root);
     }
+}
+
+// ---- CV-14 hash chain ----------------------------------------------------------
+
+CV_TEST(every_version_is_hashed_and_chained) {
+    auto t = make();
+    std::string a = add(t, "a");
+    std::string b = add(t, "b");
+    const Version* va = t.find_version(a);
+    const Version* vb = t.find_version(b);
+    CV_REQUIRE(va && vb && va->version_hash && vb->version_hash);
+    CV_CHECK_EQ(*vb->version_hash, compute_version_hash(*vb, {*va->version_hash}));
+    CV_CHECK(t.verify_chain().ok());
+    CV_CHECK_EQ(t.to_json()["format_version"].get<int>(), 2);
+}
+
+CV_TEST(add_version_rejects_wrong_claim_without_side_effects) {
+    auto t = make();
+    add(t, "a");
+    auto before = t.to_json();
+    NewVersion n;
+    n.operation_id = new_id();
+    n.operation_hash = "sha256:" + std::string(64, '0');
+    n.expected_version_hash = "sha256:" + std::string(64, 'f');
+    CV_CHECK(t.add_version(n).code() == ErrorCode::integrity_failure);
+    CV_CHECK_EQ(t.to_json(), before);
+    n.operation_hash = std::string("not-a-hash");
+    n.expected_version_hash.reset();
+    CV_CHECK(t.add_version(n).code() == ErrorCode::invalid_argument);
+}
+
+CV_TEST(import_verifies_claimed_hash) {
+    auto t = make();
+    std::string a = add(t, "a");
+    Version v;
+    v.id = new_id();
+    v.parent_ids = {a};
+    v.branch_id = t.current_branch_id();
+    v.lamport = 10;
+    v.created_at = now_rfc3339();
+    v.operation_id = new_id();
+    v.operation_hash = "sha256:" + std::string(64, '3');
+    Version forged = v;
+    forged.version_hash = "sha256:" + std::string(64, '4');
+    CV_CHECK(t.import_version(forged).code() == ErrorCode::integrity_failure);
+    CV_CHECK(!t.has_version(v.id));
+    auto good = t.expected_version_hash(v);
+    CV_REQUIRE(good.ok());
+    v.version_hash = *good;
+    CV_CHECK(t.import_version(v).value());
+    // Re-import without hash fields is still recognised as identical.
+    Version bare = v;
+    bare.version_hash.reset();
+    bare.operation_hash.reset();
+    CV_CHECK(!t.import_version(bare).value());
+}
+
+CV_TEST(load_detects_any_rewritten_history) {
+    auto t = make();
+    std::string a = add(t, "a");
+    add(t, "b");
+    const Json good = t.to_json();
+    CV_CHECK(VersionTree::from_json(good).ok());
+    {  // changed lamport in the middle
+        Json j = good;
+        j["versions"][1]["lamport"] = 5;
+        CV_CHECK(VersionTree::from_json(j).code() == ErrorCode::integrity_failure);
+    }
+    {  // changed operation hash
+        Json j = good;
+        j["versions"][2]["operation_hash"] = "sha256:" + std::string(64, '9');
+        CV_CHECK(VersionTree::from_json(j).code() == ErrorCode::integrity_failure);
+    }
+    {  // stripped hash in format 2
+        Json j = good;
+        j["versions"][2].erase("version_hash");
+        CV_CHECK(VersionTree::from_json(j).code() == ErrorCode::integrity_failure);
+    }
+    {  // labels are display-only and may change
+        Json j = good;
+        j["versions"][1]["label"] = "renamed";
+        CV_CHECK(VersionTree::from_json(j).ok());
+    }
+}
+
+CV_TEST(legacy_format_is_upgraded_on_load) {
+    auto t = make();
+    add(t, "a");
+    add(t, "b");
+    Json legacy = t.to_json();
+    legacy["format_version"] = 1;
+    for (auto& v : legacy["versions"]) {
+        v.erase("version_hash");
+        v.erase("operation_hash");
+    }
+    auto loaded = VersionTree::from_json(legacy);
+    CV_REQUIRE(loaded.ok());
+    CV_CHECK(loaded->verify_chain().ok());
+    CV_CHECK_EQ(loaded->to_json()["versions"], t.to_json()["versions"]);
 }
 
 CV_TEST_MAIN()

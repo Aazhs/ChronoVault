@@ -1,4 +1,7 @@
+import 'dart:convert';
 import 'dart:io';
+
+import 'package:crypto/crypto.dart';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,8 +10,9 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../core/contracts/contracts.dart';
+import 'crash_reporting.dart';
 import '../core/core_service.dart';
-import '../core/mock/mock_core_service.dart';
+import '../core/factory/core_factory.dart';
 import '../core/prefs/app_preferences.dart';
 import '../core/prefs/secure_store.dart';
 import '../features/onboarding/workspace_picker.dart';
@@ -49,22 +53,38 @@ final stateDirResolverProvider =
         } on Object {
           base = Directory.systemTemp;
         }
-        final key = workspaceRoot.hashCode.toUnsigned(32).toRadixString(16);
+        // Stable across runs (String.hashCode is not), so the native core
+        // finds its history again on the next launch.
+        final key = sha256
+            .convert(utf8.encode(p.normalize(workspaceRoot)))
+            .toString()
+            .substring(0, 16);
         final dir = Directory(p.join(base.path, 'chronovault', 'state-$key'));
         await dir.create(recursive: true);
         return dir.path;
       };
     });
 
+/// Crash reporting hook (CV-12); `main()` installs the real one.
+final crashReporterProvider = Provider<CrashReporter>(
+  (ref) => LocalLogCrashReporter(),
+);
+
 // ---- Core ---------------------------------------------------------------------
 
-/// The core adapter. CV-11 replaces the default mock with the FFI adapter by
-/// overriding this provider (or changing the default here).
-final coreServiceProvider = Provider<CoreService>((ref) {
-  final service = MockCoreService();
-  ref.onDispose(service.dispose);
-  return service;
+/// Chooses the core implementation once per app run (native FFI when
+/// libchronovault loads, otherwise the demo mock). Tests override
+/// [coreServiceProvider] directly.
+final coreSelectionProvider = Provider<CoreSelection>((ref) {
+  final selection = createCoreService();
+  ref.onDispose(selection.service.dispose);
+  return selection;
 });
+
+/// The core adapter every feature uses.
+final coreServiceProvider = Provider<CoreService>(
+  (ref) => ref.watch(coreSelectionProvider).service,
+);
 
 /// Opens the core for the selected workspace. Resolves to false when no
 /// workspace is selected. Re-opens when the workspace changes.
@@ -78,6 +98,8 @@ final coreSessionProvider = FutureProvider<bool>((ref) async {
     workspaceRoot: root,
     stateDir: stateDir,
     deviceId: deviceId,
+    // A folder opened for an existing cloud workspace joins its history.
+    workspaceId: ref.read(preferencesProvider).linkedWorkspaceId(root),
   );
   ref.onDispose(() => service.close());
   return true;

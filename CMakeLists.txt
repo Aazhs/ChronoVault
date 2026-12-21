@@ -6,10 +6,21 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+# Everything is hidden unless marked CV_API, so libchronovault exports exactly
+# the C ABI (no C++ symbols leak into the FFI surface).
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 
 option(CV_BUILD_TESTS "Build ChronoVault core tests" ON)
 option(CV_BUILD_BENCHMARKS "Build ChronoVault benchmarks" ON)
 option(CV_WARNINGS_AS_ERRORS "Treat warnings as errors" OFF)
+option(CV_BUILD_CLI "Build the cv command-line tool" ON)
+option(CV_SANITIZE "Build with AddressSanitizer + UndefinedBehaviorSanitizer (GCC/Clang)" OFF)
+
+# The shared library, its tests and the CLI land next to each other so the
+# loader finds chronovault.dll / libchronovault.so without extra setup.
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 enable_testing()
 
@@ -25,6 +36,10 @@ else()
     if(CV_WARNINGS_AS_ERRORS)
         target_compile_options(cv_options INTERFACE -Werror)
     endif()
+endif()
+if(CV_SANITIZE AND NOT MSVC)
+    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined)
+    add_link_options(-fsanitize=address,undefined)
 endif()
 
 # Vendored header-only JSON (nlohmann/json 3.11.3, MIT).
@@ -48,9 +63,9 @@ endfunction()
 
 # ---- Modules -------------------------------------------------------------
 # Each module owns core/src/<module>/CMakeLists.txt and defines target cv_<module>.
-# Dependency order: foundation -> ops, graph, snapshot -> sync -> capi.
+# Dependency order: foundation -> ops, graph, snapshot -> sync -> workspace -> capi.
 add_subdirectory(core/src/foundation)
-foreach(module ops graph snapshot sync capi bench)
+foreach(module ops graph snapshot sync workspace capi bench)
     if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/core/src/${module}/CMakeLists.txt)
         add_subdirectory(core/src/${module})
     endif()
@@ -59,8 +74,13 @@ endforeach()
 # Backwards-compatible aggregate target.
 add_library(chronovault_core INTERFACE)
 target_link_libraries(chronovault_core INTERFACE cv_foundation)
-foreach(module ops graph snapshot sync)
+foreach(module ops graph snapshot sync workspace)
     if(TARGET cv_${module})
         target_link_libraries(chronovault_core INTERFACE cv_${module})
     endif()
 endforeach()
+
+# ---- Tools ---------------------------------------------------------------
+if(CV_BUILD_CLI)
+    add_subdirectory(core/tools/cv)
+endif()
