@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -326,10 +327,14 @@ CV_TEST(sync_between_two_engines) {
     auto imp = call([&](char** o) { return cv_sync_import(b.e, ops_s.c_str(), o); });
     CV_REQUIRE(imp.status == CV_OK);
     CV_CHECK_EQ(imp.json["imported"].get<int>(), 1);
+    CV_CHECK_EQ(imp.json["delta_stats"]["unavailable_blobs"], 1);
+    CV_CHECK_EQ(imp.json["delta_stats"]["uploaded_bytes"], 0);
     CV_CHECK(imp.json["conflict_branches"].empty());
     auto ack = call([&](char** o) { return cv_sync_ack(a.e, ids_s.c_str(), o); });
     CV_REQUIRE(ack.status == CV_OK);
     CV_CHECK_EQ(ack.json["acked"].get<int>(), 1);
+    CV_CHECK_EQ(ack.json["delta_stats"]["logical_bytes_changed"], 1);
+    CV_CHECK_EQ(ack.json["delta_stats"]["uploaded_bytes"], 0);
     CV_CHECK(call([&](char** o) { return cv_sync_pending(a.e, o); }).json["pending"].empty());
 
     // Divergence becomes a conflict branch on the importing side.
@@ -464,6 +469,60 @@ CV_TEST(encrypted_open_rejects_missing_wrong_or_mismatched_keys) {
     CV_CHECK(e == nullptr);
 }
 
+CV_TEST(delta_stats_snapshot_and_sync_receipts) {
+    const Key key{7};
+    Engine a(kDevA, key), b(kDevB, key);
+    CV_REQUIRE(exec(a.e, create("a", "same")).status == CV_OK);
+    CV_REQUIRE(exec(a.e, create("b", "same")).status == CV_OK);
+    auto snapshot = [&] { return call([&](char** o) { return cv_snapshot(a.e, nullptr, nullptr, nullptr, o); }); };
+    auto first = snapshot();
+    CV_REQUIRE(first.status == CV_OK);
+    CV_CHECK_EQ(first.json["delta_stats"]["logical_bytes_changed"], 8);
+    CV_CHECK_EQ(first.json["delta_stats"]["reused_chunk_bytes"], 8);  // already stored by create
+    cv_engine_close(a.e);
+    a.e = nullptr;
+    CV_REQUIRE(encrypted_open(a.dir, kDevA, key, &a.e).status == CV_OK);
+    CV_CHECK_EQ(snapshot().json["delta_stats"]["logical_bytes_changed"], 0);
+
+    auto pending = call([&](char** o) { return cv_sync_pending(a.e, o); });
+    CV_REQUIRE(pending.status == CV_OK);
+    auto stats = pending.json["delta_stats"];
+    CV_CHECK_EQ(stats["logical_bytes_changed"], 8);
+    CV_CHECK_EQ(stats["new_chunk_bytes"], 4);
+    CV_CHECK_EQ(stats["reused_chunk_bytes"], 4);
+    CV_CHECK_EQ(stats["uploaded_bytes"], 0);
+    Json ids = Json::array(), ops = Json::array();
+    for (const auto& q : pending.json["pending"]) {
+        ids.push_back(q["operation"]["id"]);
+        ops.push_back(q["operation"]);
+    }
+    const std::string hash = ops[0]["after_hash"];
+    auto exported = call([&](char** o) { return cv_blob_export(a.e, hash.c_str(), o); });
+    const std::string payload = exported.json["blob_base64"];
+    CV_REQUIRE(call([&](char** o) { return cv_blob_import(b.e, hash.c_str(), payload.c_str(), o); }).status == CV_OK);
+    auto receive = [&] { return call([&](char** o) { return cv_sync_import(b.e, ops.dump().c_str(), o); }); };
+    CV_CHECK_EQ(receive().json["delta_stats"], stats);
+    CV_CHECK_EQ(receive().json["delta_stats"]["logical_bytes_changed"], 0);
+    auto ack = [&](Json hashes) {
+        auto request = Json{{"ids", ids}, {"uploaded_hashes", hashes}}.dump();
+        return call([&](char** o) { return cv_sync_ack(a.e, request.c_str(), o); });
+    };
+    check_error(ack(Json::array({"bad"})), CV_ERR_INVALID_ARGUMENT);
+    auto result = ack(Json::array({hash, hash}));
+    CV_REQUIRE(result.status == CV_OK);
+    CV_CHECK_EQ(result.json["acked"], 2);
+    stats["uploaded_bytes"] = 64;  // one object including the CVB1 envelope
+    CV_CHECK_EQ(result.json["delta_stats"], stats);
+    CV_CHECK_EQ(ack(Json::array({hash})).json["delta_stats"]["uploaded_bytes"], 0);
+    auto duplicate = exec(a.e, create("c", "same"));
+    CV_REQUIRE(duplicate.status == CV_OK);
+    ids = Json::array({duplicate.json["operation"]["id"]});
+    auto reused = ack(Json::array());
+    CV_CHECK_EQ(reused.json["delta_stats"]["new_chunk_bytes"], 0);
+    CV_CHECK_EQ(reused.json["delta_stats"]["reused_chunk_bytes"], 4);
+    CV_CHECK_EQ(reused.json["delta_stats"]["uploaded_bytes"], 0);
+}
+
 CV_TEST(log_sink_receives_messages) {
     struct Sink {
         int count = 0;
@@ -475,6 +534,42 @@ CV_TEST(log_sink_receives_messages) {
     }
     cv_set_log_sink(nullptr, nullptr, 0);
     CV_CHECK(sink.count > 0);
+}
+
+CV_TEST(automatic_capture_abi_lifecycle) {
+    using namespace std::chrono_literals;
+    Engine e;
+    auto control = [&](auto f) { return call([&](char** out) { return f(e.e, out); }); };
+    auto start = [&](const char* options) {
+        return call([&](char** out) { return cv_capture_start(e.e, options, out); });
+    };
+    CV_CHECK_EQ(control(cv_capture_status).json["running"], false);
+    check_error(control(cv_capture_pause), CV_ERR_INVALID_STATE);
+    check_error(start("{bad"), CV_ERR_SERIALIZATION);
+    check_error(start(R"({"debounce_ms":-1})"), CV_ERR_INVALID_ARGUMENT);
+    check_error(start(R"({"poll_interval_ms":0})"), CV_ERR_INVALID_ARGUMENT);
+    CV_REQUIRE(start(R"({"poll_interval_ms":20,"debounce_ms":25})").status == CV_OK);
+    check_error(start(nullptr), CV_ERR_INVALID_STATE);
+    CV_REQUIRE(control(cv_capture_pause).json["paused"] == true);
+    std::ofstream(e.dir.path / "work/saved.txt") << "hello";
+    CV_CHECK_EQ(control(cv_capture_status).json["captured"], 0);
+    CV_REQUIRE(control(cv_capture_resume).status == CV_OK);
+    auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (control(cv_capture_status).json["captured"] == 0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(10ms);
+    auto stopped = control(cv_capture_stop);
+    CV_REQUIRE(stopped.status == CV_OK);
+    CV_CHECK_EQ(stopped.json["running"], false);
+    CV_CHECK_EQ(stopped.json["captured"], 1);
+    CV_CHECK_EQ(stopped.json["errors"], 0);
+    auto pending = control(cv_sync_pending);
+    CV_REQUIRE(pending.json["pending"].size() == 1);
+    CV_CHECK_EQ(pending.json["pending"][0]["operation"]["path"], "saved.txt");
+    CV_REQUIRE(control(cv_undo).status == CV_OK);
+    CV_CHECK(!fs::exists(e.dir.path / "work/saved.txt"));
+    CV_REQUIRE(start(nullptr).status == CV_OK);
+    CV_REQUIRE(control(cv_capture_pause).status == CV_OK);
+    // Closing a paused engine must wake and join the worker.
 }
 
 CV_TEST_MAIN()

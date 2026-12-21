@@ -22,6 +22,8 @@ public:
     virtual std::string key_id() const = 0;
     /// Storage object name for a validated sha256:<hex> content hash.
     virtual std::string address(std::string_view hash) const { return std::string(hash.substr(7)); }
+    /// Fixed number of bytes added by the stored envelope.
+    virtual std::size_t overhead() const { return 0; }
     virtual Result<Bytes> encrypt(const Bytes& plaintext) const = 0;
     /// Must return ErrorCode::crypto_error if the blob cannot be decrypted
     /// (wrong key, truncated or tampered ciphertext).
@@ -50,6 +52,7 @@ class XorTestCipher final : public IBlobCipher {
 public:
     explicit XorTestCipher(std::string key);
     std::string key_id() const override;
+    std::size_t overhead() const override { return 8; }
     Result<Bytes> encrypt(const Bytes& plaintext) const override;
     Result<Bytes> decrypt(const Bytes& ciphertext) const override;
 

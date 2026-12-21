@@ -21,6 +21,7 @@ struct PushResult {
     std::string operation_id;
     PushStatus status = PushStatus::accepted;
     std::optional<Error> error;  // set when rejected
+    bool uploaded_blob = false;  // transport confirms a new after_hash object
 };
 
 struct PullResult {

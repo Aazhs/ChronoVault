@@ -30,6 +30,9 @@ public:
                                                           std::shared_ptr<const IBlobCipher> cipher = nullptr);
 
     Result<std::string> put(const Bytes& data) override;
+    Result<std::string> put_counted(const Bytes& data, bool& inserted) override;
+    /// Plaintext and stored sizes for sync statistics, without loading the blob.
+    std::optional<std::pair<std::uint64_t, std::uint64_t>> blob_sizes(std::string_view hash) const;
     Result<Bytes> get(std::string_view hash) const override;
     bool contains(std::string_view hash) const override;
 

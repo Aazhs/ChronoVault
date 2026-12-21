@@ -306,4 +306,29 @@ CV_TEST(large_file_snapshot_dedup_and_restore) {
     CV_CHECK(*out.read("big.bin") == edited);
 }
 
+CV_TEST(delta_stats_dedup_across_files_and_snapshots) {
+    MemoryWorkspaceFs fs;
+    MemoryContentStore store;
+    auto id = new_id();
+    ChunkerConfig chunks{16, 16, 16};
+    auto data = sntest::random_bytes(32, 5);
+    CV_REQUIRE(fs.write("a", data).ok());
+    CV_REQUIRE(fs.write("b", data).ok());
+    auto first = create_snapshot(fs, store, id, std::nullopt, {}, chunks).value();
+    CV_CHECK_EQ(first.delta_stats, (DeltaStats{64, 32, 32, 0}));
+    auto next = create_snapshot(fs, store, id, std::nullopt, {}, chunks, &first).value();
+    CV_CHECK_EQ(next.delta_stats, (DeltaStats{0, 0, 64, 0}));
+    CV_CHECK_EQ(next.manifest_hash, first.manifest_hash);
+    data.back() ^= 1;
+    CV_REQUIRE(fs.write("b", data).ok());
+    auto changed = create_snapshot(fs, store, id, std::nullopt, {}, chunks, &next).value();
+    CV_CHECK_EQ(changed.delta_stats, (DeltaStats{32, 16, 48, 0}));
+    auto j = manifest_to_json(changed);
+    CV_CHECK_EQ(manifest_from_json(j).value(), changed);
+    j["delta_stats"]["uploaded_bytes"] = -1;
+    CV_CHECK_EQ(manifest_from_json(j).code(), ErrorCode::serialization_error);
+    j.erase("delta_stats");  // old manifest remains valid
+    CV_CHECK_EQ(manifest_from_json(j)->manifest_hash, changed.manifest_hash);
+}
+
 CV_TEST_MAIN()

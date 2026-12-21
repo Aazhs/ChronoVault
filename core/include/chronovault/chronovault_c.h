@@ -138,9 +138,20 @@ CV_API cv_status cv_restore(cv_engine* engine, const char* version_id, const cha
                             void* user_data, char** out_json);
 
 /* ---- Snapshots (CV-04) ------------------------------------------------ */
-/* Scans the workspace and records a snapshot manifest. Result: SnapshotManifest */
+/* Scans the workspace and records a snapshot manifest. Result: SnapshotManifest including delta_stats. */
 CV_API cv_status cv_snapshot(cv_engine* engine, cv_cancel_token* cancel,
                              cv_progress_fn progress, void* user_data, char** out_json);
+
+/* ---- Automatic capture (CV-18, opt-in) -------------------------------- */
+/* Start a worker scoped to this engine's root. options_json may be NULL for
+ * defaults or a JSON object with poll_interval_ms, debounce_ms, rescan_interval_ms,
+ * max_file_bytes and max_files_per_poll. All calls return CaptureStatus.
+ * Pause keeps pending changes. Resume rescans. Stop and close join the worker. */
+CV_API cv_status cv_capture_start(cv_engine* engine, const char* options_json, char** out_json);
+CV_API cv_status cv_capture_pause(cv_engine* engine, char** out_json);
+CV_API cv_status cv_capture_resume(cv_engine* engine, char** out_json);
+CV_API cv_status cv_capture_stop(cv_engine* engine, char** out_json);
+CV_API cv_status cv_capture_status(cv_engine* engine, char** out_json);
 
 /* ---- Blob transfer (CV-15) -------------------------------------------- */
 /* hash: expected plaintext "sha256:<64 lowercase hex>" from an operation
@@ -156,12 +167,15 @@ CV_API cv_status cv_blob_export(cv_engine* engine, const char* hash, char** out_
 CV_API cv_status cv_blob_import(cv_engine* engine, const char* hash, const char* blob_base64, char** out_json);
 
 /* ---- Sync (CV-05) ----------------------------------------------------- */
-/* Result: {"pending":[QueuedOperation...]} */
+/* Snapshot and sync results include delta_stats (CV-16). See operation.schema.json.
+ * Result: {"pending":[QueuedOperation...],"delta_stats":DeltaStats} */
 CV_API cv_status cv_sync_pending(cv_engine* engine, char** out_json);
-/* Marks queued operations acknowledged by the server. ids_json: ["uuid",...] */
+/* Marks queued operations acknowledged by the server. ids_json: ["uuid",...]
+ * or {"ids":[...],"uploaded_hashes":[...]} with the plaintext content hashes
+ * of objects the host uploaded. Result: {"acked":n,"delta_stats":DeltaStats}. */
 CV_API cv_status cv_sync_ack(cv_engine* engine, const char* ids_json, char** out_json);
 /* Imports remote operations: [Operation...]. Divergent ones become branches.
- * Result: {"imported":n,"skipped":n,"conflict_branches":[Branch...]} */
+ * Result: {"imported":n,"skipped":n,"conflict_branches":[Branch...],"delta_stats":DeltaStats} */
 CV_API cv_status cv_sync_import(cv_engine* engine, const char* operations_json, char** out_json);
 
 /* ---- Integrity (CV-14) ------------------------------------------------ */

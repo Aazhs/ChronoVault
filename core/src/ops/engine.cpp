@@ -78,26 +78,45 @@ Status OperationEngine::require_state(const Operation& op, bool after) const {
     return expect(op.path, after ? op.after_hash : op.before_hash);
 }
 
+void OperationEngine::stamp(Operation& op) {
+    op.id = new_id();
+    op.workspace_id = workspace_id_;
+    op.device_id = device_id_;
+    if (hooks_.head_version) op.parent_version_id = hooks_.head_version();
+    op.version_id = new_id();
+    op.lamport = hooks_.next_lamport ? hooks_.next_lamport() : ++local_lamport_;
+    op.created_at = now_rfc3339();
+    op.idempotency_key = device_id_ + ":" + std::to_string(op.lamport);
+}
+
+Status OperationEngine::record_external(const std::string& path, std::optional<std::string> before,
+                                         std::optional<std::string> after) {
+    std::lock_guard lock(mu_);
+    Operation op;
+    op.kind = !before ? OperationKind::create : after ? OperationKind::edit : OperationKind::del;
+    op.path = path;
+    op.before_hash = std::move(before);
+    op.after_hash = std::move(after);
+    stamp(op);
+    CV_RETURN_IF_ERROR(hooks_.on_applied(op));
+    undo_.push(StackEntry{std::move(op), std::nullopt});
+    redo_.clear();
+    return {};
+}
+
 Result<Operation> OperationEngine::finish(Command& cmd, std::optional<std::string> restore_from,
                                           std::optional<std::string> reverts_id) {
     CV_RETURN_IF_ERROR(cmd.apply());
 
     Operation op;
-    op.id = new_id();
-    op.workspace_id = workspace_id_;
-    op.device_id = device_id_;
     op.kind = cmd.kind();
     op.path = cmd.path();
     op.new_path = cmd.new_path();
-    if (hooks_.head_version) op.parent_version_id = hooks_.head_version();
-    op.version_id = new_id();
     op.before_hash = cmd.before_hash();
     op.after_hash = cmd.after_hash();
     op.restore_from_version_id = std::move(restore_from);
     op.reverts_operation_id = std::move(reverts_id);
-    op.lamport = hooks_.next_lamport ? hooks_.next_lamport() : ++local_lamport_;
-    op.created_at = now_rfc3339();
-    op.idempotency_key = device_id_ + ":" + std::to_string(op.lamport);
+    stamp(op);
 
     if (hooks_.on_applied) {
         Status st = hooks_.on_applied(op);

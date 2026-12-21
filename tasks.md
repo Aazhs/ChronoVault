@@ -22,9 +22,9 @@ The plan is designed for two developers working simultaneously. Each workstream 
 | CV-13 AI Version Review | ✅ Done | `app/lib/review/`, `app/lib/features/review/`, `supabase/functions/review-version/` (Gemini) | `test/review/`, `deno test …/review_test.ts`, live smoke test (cache hit verified) |
 | CV-14 Tamper-evident history | ✅ Done | `core/include/chronovault/integrity.h`, `docs/core/integrity.md`, migration `20261221000008` | `test_foundation_integrity` (golden vectors), `test_graph_version_tree`, `test_workspace`, `cli_e2e`, SQL `08_version_hash.sql` |
 | CV-15 End-to-end encryption | 🟡 Core implemented, app integration pending | `docs/core/snapshot.md`, `docs/core/workspace.md` | `test_snapshot_store`, `test_capi` |
-| CV-16 Delta sync stats | 🟡 App side done | Sync page shows bytes up/down per sync and per session | Core counters for snapshots still open (Developer 1) |
+| CV-16 Delta sync stats | 🟡 Core implemented | [Snapshot](docs/core/snapshot.md) and [sync](docs/core/sync.md) counters. Host upload receipts still need app wiring | `test_snapshot_manifest`, `test_capi` |
 | CV-17 `cv` CLI | ✅ Done | `core/tools/cv`, `docs/cli.md` | `cli_e2e` (two devices + conflict + tamper detection) |
-| CV-18 Auto-capture file watcher | 🟡 After M2 | — | Add-on #5 |
+| CV-18 Auto-capture file watcher | 🟡 Core implemented | [Portable watcher and opt-in ABI](docs/core/capture.md). App lifecycle wiring pending | `test_workspace`, `test_capi` |
 | CV-19 Time-travel scrubber | ✅ Done | `app/lib/features/history/file_history_page.dart`, `CoreService.readTextAt` | Widget test in `app/test/features/` |
 | CV-20 Structure-aware diffs | 🔵 Backlog | — | Add-on #7 |
 | CV-21 Natural-language history search | ⚪ Later | — | Add-on #8 |

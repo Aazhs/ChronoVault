@@ -120,6 +120,12 @@ public:
     Status load_stacks(const Json& json);
 
 private:
+    friend class Workspace;
+    /// A watcher observed an already-applied change. Never write or roll
+    /// back the user's file when recording it, even if journaling fails.
+    Status record_external(const std::string& path, std::optional<std::string> before,
+                           std::optional<std::string> after);
+    void stamp(Operation& op);
     Result<Operation> finish(Command& cmd, std::optional<std::string> restore_from,
                              std::optional<std::string> reverts_id);
     Result<std::unique_ptr<Command>> build_inverse(const Operation& op) const;

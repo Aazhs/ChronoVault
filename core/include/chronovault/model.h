@@ -13,6 +13,16 @@
 
 namespace chronovault {
 
+/// Per-call counters. Plaintext sizes except for confirmed uploaded payloads.
+struct DeltaStats {
+    std::uint64_t logical_bytes_changed = 0;
+    std::uint64_t new_chunk_bytes = 0;
+    std::uint64_t reused_chunk_bytes = 0;
+    std::uint64_t uploaded_bytes = 0;
+    std::uint64_t unavailable_blobs = 0;
+    friend bool operator==(const DeltaStats&, const DeltaStats&) = default;
+};
+
 enum class OperationKind { create, edit, rename, move, del, restore };  // "delete" in JSON
 
 std::string_view to_string(OperationKind kind) noexcept;

@@ -93,6 +93,13 @@ manifests/<id>.json snapshots taken with cv_snapshot
 The state dir may live inside the workspace (the CLI uses `<root>/.chronovault`). Its top-level
 name is then left out of scans, and any operation path inside it is `path_outside_workspace`.
 
+## Automatic capture and delta statistics
+
+[Automatic capture](capture.md) records external file changes as ordinary
+undoable operations. Start it explicitly per engine. Snapshot and sync JSON
+include [per-call byte counters](sync.md#delta-statistics-cv-16). ABI v1
+continues to accept the original acknowledgement array.
+
 ## Blob transfer through ABI v1
 
 The new calls are additive. Check for the symbols when loading older libraries.

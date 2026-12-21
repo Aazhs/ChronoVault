@@ -85,3 +85,44 @@ The holding set itself is memory-only.
 Queue, durable queue, Lamport clock and engine are internally synchronized. `run_once` calls are
 serialized; `import_remote` holds the import lock while calling the sink, so sink methods must not
 call back into the engine.
+
+## Delta statistics (CV-16)
+
+ABI v1 adds `delta_stats` to `cv_sync_pending`, `cv_sync_ack` and
+`cv_sync_import`. Counters apply to one call. Repeated pending queries
+describe the same queue and should never be added together.
+
+Operation sync transfers whole-file blobs. Each create, edit or restore
+whose `after_hash` differs from `before_hash` contributes its new plaintext
+size to `logical_bytes_changed`. Moves, renames and deletions contribute zero.
+Snapshot storage uses [individual chunks](snapshot.md#snapshot-deltas-cv-16).
+Sizes come from local object metadata. Each missing size increments
+`unavailable_blobs` and contributes zero bytes. These estimates are advisory.
+Only blob reads and transfers authenticate content.
+
+| Call | Scope | New and reused bytes |
+|---|---|---|
+| `cv_sync_pending` | All unacknowledged operations | First reference to a hash is new in this batch. Later references are reused. |
+| `cv_sync_import` | Newly applied operations, including conflict branches and previously held operations now ready | Same batch rule. Skipped operations contribute nothing. |
+| `cv_sync_ack` with an ID array | Newly acknowledged operations | Same batch rule. No uploaded bytes are assumed. |
+| `cv_sync_ack` with receipts | Newly acknowledged operations | Each confirmed uploaded hash counts once as new. All other references count as reused. |
+
+For actual upload accounting, send the optional object form of the acknowledgement.
+
+```json
+{
+  "ids": ["aaaaaaaa-0000-4000-8000-000000000001"],
+  "uploaded_hashes": ["sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"]
+}
+```
+
+Use plaintext content hashes of successfully uploaded objects in this batch.
+Pass an empty list if storage already had every object. Report each upload in
+one batch only. `uploaded_bytes` counts stored payload bytes including CVB1
+overhead, excluding base64 and network framing. Exporting an object is a local
+read. Only receipts on new acknowledgements charge uploaded bytes. The original
+array input remains valid. All other calls report zero uploaded bytes.
+
+For C++ transports, provide `SyncEngineConfig::blob_sizes` and set
+`PushResult::uploaded_blob` on completed uploads. `RunReport::delta_stats`
+covers successful pushes and `RunReport::import.delta_stats` covers pulls.

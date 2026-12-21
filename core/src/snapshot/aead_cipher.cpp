@@ -66,6 +66,8 @@ public:
     XChaCha20Cipher& operator=(const XChaCha20Cipher&) = delete;
     ~XChaCha20Cipher() override { crypto_wipe(material_.data(), material_.size()); }
 
+    std::size_t overhead() const override { return kOverhead; }
+
     std::string key_id() const override {
         Sha256::Digest id{};
         std::copy_n(id_bytes(), kIdSize, id.begin());

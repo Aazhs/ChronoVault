@@ -11,6 +11,7 @@ namespace chronovault {
 
 using Json = nlohmann::json;
 
+Json to_json(const DeltaStats& stats);
 Json to_json(const OperationRequest& r);
 Json to_json(const Operation& op);
 Json to_json(const Version& v);

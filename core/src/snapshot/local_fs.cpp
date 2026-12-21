@@ -20,6 +20,10 @@ bool LocalWorkspaceFs::exists(std::string_view path) const {
 }
 
 Result<Bytes> LocalWorkspaceFs::read(std::string_view path) const {
+    return read_bounded(path, UINT64_MAX);
+}
+
+Result<Bytes> LocalWorkspaceFs::read_bounded(std::string_view path, std::uint64_t max_bytes) const {
     auto p = resolve_in_workspace(root_, path);
     CV_RETURN_IF_ERROR(p);
     std::error_code ec;
@@ -28,7 +32,7 @@ Result<Bytes> LocalWorkspaceFs::read(std::string_view path) const {
     if (!fs::is_regular_file(st))
         return Result<Bytes>(ErrorCode::invalid_argument, "not a regular file: " + std::string(path));
     Bytes out;
-    Status s = detail::read_whole_file(*p, out);
+    Status s = detail::read_whole_file(*p, out, max_bytes);
     if (!s.ok()) return s.error();
     return out;
 }
@@ -78,6 +82,11 @@ Result<std::vector<FileEntry>> LocalWorkspaceFs::list_files() const {
 }
 
 Result<std::vector<FileEntry>> LocalWorkspaceFs::scan_files(const LongOpContext& ctx) const {
+    return scan_files(ctx, nullptr, false);
+}
+
+Result<std::vector<FileEntry>> LocalWorkspaceFs::scan_files(const LongOpContext& ctx,
+                                                           bool (*ignore)(std::string_view), bool skip_links) const {
     CV_RETURN_IF_ERROR(ctx.check_cancel());
     std::error_code ec;
     if (!fs::is_directory(root_, ec))
@@ -95,7 +104,7 @@ Result<std::vector<FileEntry>> LocalWorkspaceFs::scan_files(const LongOpContext&
         auto lst = it->symlink_status(e2);
         if (e2) continue;
         bool skip_name = ignored_.count(name) > 0 || name.rfind(detail::kTempPrefix, 0) == 0;
-        if (skip_name) {
+        if (skip_name || (ignore && ignore(name))) {
             if (fs::is_directory(lst)) it.disable_recursion_pending();
             continue;
         }
@@ -104,6 +113,7 @@ Result<std::vector<FileEntry>> LocalWorkspaceFs::scan_files(const LongOpContext&
         auto norm = normalize_relative_path(rel);
         if (!norm.ok() || *norm != rel) continue;
         if (fs::is_symlink(lst)) {
+            if (skip_links) continue;
             // Keep only symlinks to regular files that resolve inside the root.
             if (!resolve_in_workspace(canon_root, rel).ok()) continue;
             if (!fs::is_regular_file(fs::status(p, e2)) || e2) continue;
@@ -116,6 +126,7 @@ Result<std::vector<FileEntry>> LocalWorkspaceFs::scan_files(const LongOpContext&
         if (out.size() % 128 == 0) ctx.report("scan", out.size(), 0);
     }
     CV_RETURN_IF_ERROR(ctx.check_cancel());
+    if (ec) return Result<std::vector<FileEntry>>(ErrorCode::io_error, "cannot list: " + ec.message());
     std::sort(out.begin(), out.end(), [](const FileEntry& a, const FileEntry& b) { return a.path < b.path; });
     return out;
 }

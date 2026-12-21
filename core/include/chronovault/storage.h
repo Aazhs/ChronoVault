@@ -34,6 +34,9 @@ public:
     virtual ~IContentStore() = default;
     /// Stores bytes and returns their content hash. Idempotent (deduplicating).
     virtual Result<std::string> put(const Bytes& data) = 0;
+    /// Like put, also returns whether a new blob was written. Implementations
+    /// can override to reuse the computed hash and report insertion atomically.
+    virtual Result<std::string> put_counted(const Bytes& data, bool& inserted);
     /// Returns the bytes for `hash`; verifies integrity (integrity_failure on mismatch).
     virtual Result<Bytes> get(std::string_view hash) const = 0;
     virtual bool contains(std::string_view hash) const = 0;
@@ -68,6 +71,7 @@ public:
 class MemoryContentStore final : public IContentStore {
 public:
     Result<std::string> put(const Bytes& data) override;
+    Result<std::string> put_counted(const Bytes& data, bool& inserted) override;
     Result<Bytes> get(std::string_view hash) const override;
     bool contains(std::string_view hash) const override;
     std::size_t size() const;

@@ -1,4 +1,5 @@
 #include "chronovault/workspace/workspace.h"
+#include "chronovault/workspace/watcher.h"
 
 #include "chronovault/integrity.h"
 #include "chronovault/log.h"
@@ -418,6 +419,7 @@ struct Workspace::Impl {
         if (auto p = file_maps.find(nv.parent_ids.front()); p != file_maps.end()) {
             FileMap m = *p->second;
             apply_delta(m, op);
+            if (file_maps.size() >= kFileMapCacheLimit) file_maps.clear();
             file_maps[op.version_id] = std::make_shared<const FileMap>(std::move(m));
         }
         if (local) {
@@ -557,6 +559,7 @@ Result<std::unique_ptr<Workspace>> Workspace::open(
     sync::SyncEngineConfig sc;
     sc.workspace_id = I.workspace_id;
     sc.device_id = o.device_id;
+    sc.blob_sizes = [store = I.store.get()](std::string_view hash) { return store->blob_sizes(hash); };
     sync::SyncEngineDeps deps;
     deps.queue = I.queue;
     deps.transport = std::make_shared<HostDrivenTransport>();
@@ -674,6 +677,54 @@ Result<Operation> Workspace::redo() {
 StackState Workspace::stack_state() const {
     std::lock_guard lock(impl_->mu);
     return impl_->engine->stack_state();
+}
+
+const LocalWorkspaceFs& Workspace::watch_fs() const { return *impl_->fs; }
+
+Result<Workspace::CaptureResult> Workspace::capture_change(const WatchEvent& event, std::uint64_t max_file_bytes) {
+    std::lock_guard lock(impl_->mu);
+    Impl& I = *impl_;
+    const auto& path = event.path;
+    CV_RETURN_IF_ERROR(I.guard_path(path));
+    auto resolved = resolve_in_workspace(root_, path);
+    CV_RETURN_IF_ERROR(resolved);
+    // Skip aliases, including links to the private state inside this root.
+    if (*resolved != root_ / fs::path(path)) return CaptureResult::skipped;
+
+    auto files = I.files_at(I.tree->head_version_id());
+    CV_RETURN_IF_ERROR(files);
+    std::optional<std::string> before, after;
+    if (auto it = (*files)->find(path); it != (*files)->end()) before = it->second;
+    std::error_code ec;
+    auto type = fs::symlink_status(*resolved, ec);
+    if (type.type() == fs::file_type::not_found) {
+        // A missing remote blob, a failed scan or a transient read failure
+        // must never synthesize a deletion.
+        if (!event.removed || !before) return CaptureResult::unchanged;
+    } else {
+        if (ec) return err(ErrorCode::io_error, "cannot inspect changed file");
+        if (!fs::is_regular_file(type)) return CaptureResult::skipped;
+        auto size = fs::file_size(*resolved, ec);
+        if (ec) return CaptureResult::retry;
+        if (size > max_file_bytes) return CaptureResult::skipped;
+        auto time = fs::last_write_time(*resolved, ec);
+        if (ec) return CaptureResult::retry;
+        auto bytes = I.fs->read_bounded(path, max_file_bytes);
+        if (bytes.code() == ErrorCode::unsupported) return CaptureResult::skipped;
+        if (bytes.code() == ErrorCode::not_found) return CaptureResult::retry;
+        CV_RETURN_IF_ERROR(bytes);
+        if (bytes->size() != size || fs::last_write_time(*resolved, ec) != time || ec)
+            return CaptureResult::retry;
+        auto hash = I.store->put(*bytes);
+        CV_RETURN_IF_ERROR(hash);
+        after = std::move(*hash);
+        if (before == after) return CaptureResult::unchanged;
+    }
+    // An undo must be possible. Wait for remote content if necessary.
+    if (before && !I.store->contains(*before)) return CaptureResult::skipped;
+    CV_RETURN_IF_ERROR(I.engine->record_external(path, before, after));
+    I.persist_stacks();
+    return CaptureResult::recorded;
 }
 
 // ---- history ----------------------------------------------------------------
@@ -898,12 +949,27 @@ Result<RestoreResult> Workspace::restore(const std::string& version_in, const st
 Result<SnapshotManifest> Workspace::snapshot(const LongOpContext& ctx) {
     std::lock_guard lock(impl_->mu);
     Impl& I = *impl_;
-    auto m = create_snapshot(*I.fs, *I.store, I.workspace_id, I.tree->head_version_id(), ctx);
+    CV_RETURN_IF_ERROR(ctx.check_cancel());
+    // The latest pointer advances only after a complete manifest is durable.
+    // Losing this advisory baseline must not prevent a new recovery snapshot.
+    auto latest = I.manifests_dir() / "latest";
+    std::optional<SnapshotManifest> previous;
+    auto id = read_text(latest);
+    if (id.ok() && Uuid::is_valid(*id)) {
+        auto text = read_text(I.manifests_dir() / (*id + ".json"));
+        if (text.ok()) {
+            auto old = manifest_from_json(Json::parse(*text, nullptr, false));
+            if (old.ok() && old->workspace_id == I.workspace_id && old->id == *id) previous = std::move(*old);
+        }
+    }
+    auto m = create_snapshot(*I.fs, *I.store, I.workspace_id, I.tree->head_version_id(), ctx, {},
+                             previous ? &*previous : nullptr);
     CV_RETURN_IF_ERROR(m);
     std::error_code ec;
     fs::create_directories(I.manifests_dir(), ec);
     if (ec) return err(ErrorCode::io_error, "cannot create manifests dir: " + ec.message());
     CV_RETURN_IF_ERROR(write_file_atomic(I.manifests_dir() / (m->id + ".json"), manifest_to_json(*m).dump(), I.opt.fsync));
+    CV_RETURN_IF_ERROR(write_file_atomic(latest, m->id, I.opt.fsync));
     return m;
 }
 
@@ -924,14 +990,15 @@ Status Workspace::import_blob(std::string_view hash, const Bytes& blob) {
     return impl_->store->import_blob(hash, blob);
 }
 
-std::vector<sync::QueuedOperation> Workspace::sync_pending() const {
+std::vector<sync::QueuedOperation> Workspace::sync_pending(DeltaStats* stats) const {
     std::lock_guard lock(impl_->mu);
-    return impl_->sync->pending();
+    return impl_->sync->pending(stats);
 }
 
-Result<std::size_t> Workspace::sync_ack(const std::vector<std::string>& ids) {
+Result<std::size_t> Workspace::sync_ack(const std::vector<std::string>& ids, DeltaStats* stats,
+                                        const std::unordered_set<std::string>* uploaded_hashes) {
     std::lock_guard lock(impl_->mu);
-    return impl_->sync->ack(ids);
+    return impl_->sync->ack(ids, stats, uploaded_hashes);
 }
 
 Result<sync::ImportResult> Workspace::sync_import(std::vector<Operation> ops) {

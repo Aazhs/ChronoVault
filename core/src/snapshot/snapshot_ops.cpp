@@ -11,13 +11,16 @@ namespace chronovault {
 
 Result<SnapshotManifest> create_snapshot(IWorkspaceFs& fs, IContentStore& store, const std::string& workspace_id,
                                          const std::optional<std::string>& version_id, const LongOpContext& ctx,
-                                         const ChunkerConfig& chunker) {
+                                         const ChunkerConfig& chunker, const SnapshotManifest* previous) {
     using R = Result<SnapshotManifest>;
     CV_RETURN_IF_ERROR(chunker.validate());
     if (!Uuid::is_valid(workspace_id)) return R(ErrorCode::invalid_argument, "workspace_id is not a UUID");
     if (version_id && !Uuid::is_valid(*version_id)) return R(ErrorCode::invalid_argument, "version_id is not a UUID");
     CV_RETURN_IF_ERROR(ctx.check_cancel());
 
+    if (previous && previous->workspace_id != workspace_id)
+        return R(ErrorCode::invalid_argument, "snapshot baseline belongs to another workspace");
+    auto prior = previous ? manifest_hashes(*previous) : std::map<std::string, std::string>{};
     auto listed = fs.scan_files(ctx);
     CV_RETURN_IF_ERROR(listed);
     std::vector<FileEntry> files = std::move(listed).value();
@@ -42,13 +45,17 @@ Result<SnapshotManifest> create_snapshot(IWorkspaceFs& fs, IContentStore& store,
         e.path = f.path;
         e.size = data->size();
         e.hash = content_hash(std::span<const std::uint8_t>(*data));
+        auto old = prior.find(e.path);
+        if (old == prior.end() || old->second != e.hash) m.delta_stats.logical_bytes_changed += e.size;
         std::size_t off = 0;
         for (std::size_t len : chunk_sizes(*data, chunker)) {
             CV_RETURN_IF_ERROR(ctx.check_cancel());
             Bytes chunk(data->begin() + static_cast<std::ptrdiff_t>(off),
                         data->begin() + static_cast<std::ptrdiff_t>(off + len));
-            auto h = store.put(chunk);
+            bool inserted = false;
+            auto h = store.put_counted(chunk, inserted);
             CV_RETURN_IF_ERROR(h);
+            (inserted ? m.delta_stats.new_chunk_bytes : m.delta_stats.reused_chunk_bytes) += len;
             e.chunks.push_back(ChunkRef{*h, off, len});
             off += len;
             bytes_done += len;

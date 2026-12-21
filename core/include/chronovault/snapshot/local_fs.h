@@ -7,6 +7,7 @@
 // target directory, fsync where available, rename over the target).
 
 #include "chronovault/storage.h"
+#include "chronovault/cancel.h"
 
 #include <filesystem>
 #include <set>
@@ -26,6 +27,7 @@ public:
 
     bool exists(std::string_view path) const override;
     Result<Bytes> read(std::string_view path) const override;
+    Result<Bytes> read_bounded(std::string_view path, std::uint64_t max_bytes) const;
     Status write(std::string_view path, const Bytes& data) override;
     Status remove(std::string_view path) override;
     Status rename(std::string_view from, std::string_view to) override;
@@ -33,6 +35,9 @@ public:
     /// ".cvtmp-*" temp files, directory symlinks and symlinks leaving the root.
     Result<std::vector<FileEntry>> list_files() const override;
     Result<std::vector<FileEntry>> scan_files(const LongOpContext& ctx) const override;
+    /// A watcher can prune temporary directories and skip all links.
+    Result<std::vector<FileEntry>> scan_files(const LongOpContext& ctx,
+                                              bool (*ignore)(std::string_view), bool skip_links) const;
 
 private:
     std::filesystem::path root_;

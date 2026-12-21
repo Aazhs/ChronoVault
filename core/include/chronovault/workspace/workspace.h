@@ -26,9 +26,14 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace chronovault {
+
+class AutoCapture;
+class LocalWorkspaceFs;
+struct WatchEvent;
 
 struct WorkspaceOptions {
     std::filesystem::path root;       // user-selected workspace directory (must exist)
@@ -115,8 +120,9 @@ public:
     Status import_blob(std::string_view hash, const Bytes& blob);
 
     // ---- sync (cv_sync_pending, cv_sync_ack, cv_sync_import) --------------
-    std::vector<sync::QueuedOperation> sync_pending() const;
-    Result<std::size_t> sync_ack(const std::vector<std::string>& ids);
+    std::vector<sync::QueuedOperation> sync_pending(DeltaStats* stats = nullptr) const;
+    Result<std::size_t> sync_ack(const std::vector<std::string>& ids, DeltaStats* stats = nullptr,
+                                 const std::unordered_set<std::string>* uploaded_hashes = nullptr);
     Result<sync::ImportResult> sync_import(std::vector<Operation> ops);
 
     // ---- inspection --------------------------------------------------------
@@ -131,6 +137,11 @@ public:
     Result<VerifyReport> verify() const;
 
 private:
+    friend class AutoCapture;
+    const LocalWorkspaceFs& watch_fs() const;
+    enum class CaptureResult { unchanged, recorded, skipped, retry };
+    Result<CaptureResult> capture_change(const WatchEvent& event, std::uint64_t max_file_bytes);
+
     struct Impl;
     explicit Workspace(std::unique_ptr<Impl> impl);
 

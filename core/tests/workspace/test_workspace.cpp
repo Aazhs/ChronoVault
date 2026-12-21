@@ -3,6 +3,7 @@
 #include "chronovault/integrity.h"
 #include "chronovault/sha256.h"
 #include "chronovault/workspace/workspace.h"
+#include "chronovault/workspace/watcher.h"
 #include "test_harness.h"
 
 #include <atomic>
@@ -599,6 +600,151 @@ CV_TEST(forged_remote_claims_are_rejected_without_side_effects) {
     CV_CHECK(c.ws->sync_import(dops).code() == ErrorCode::integrity_failure);
     CV_CHECK_EQ(c.ws->history_json(), before_c);
     CV_CHECK(c.ws->verify().ok());
+}
+
+namespace {
+struct FakeWatcher final : IWorkspaceWatcher {
+    std::vector<WatchEvent> events;
+    int polls = 0;
+    bool rescan = false;
+    fs::path observed_root;
+
+    Result<std::vector<WatchEvent>> poll(const LocalWorkspaceFs& fs, bool full_scan, const CancelToken&) override {
+        ++polls;
+        rescan = full_scan;
+        observed_root = fs.root();
+        std::vector<WatchEvent> out;
+        out.swap(events);
+        return out;
+    }
+};
+} // namespace
+
+CV_TEST(watcher_coalesces_saves_and_preserves_undo_history) {
+    using namespace std::chrono_literals;
+    Device d;
+    write_file(d.root() / "notes", "v1");
+    CV_REQUIRE(d.open().ok());
+    auto fake = std::make_unique<FakeWatcher>();
+    auto* events = fake.get();
+    CaptureOptions opts;
+    opts.debounce = 100ms;
+    AutoCapture capture(*d.ws, opts, std::move(fake));
+    auto t = AutoCapture::Clock::time_point{};
+    write_file(d.root() / "notes", "v2");
+    events->events = {{"notes"}, {"notes"}, {"../outside"}, {"/absolute"}, {"a/../b"}, {".chronovault/history.json"},
+                      {"nested/.chronovault/secret"}, {"~$doc"}, {"tool.TMP"}, {"test.swp"}, {".cvtmp-write"}, {"x~"}};
+    CV_REQUIRE(capture.poll(t).ok());
+    CV_CHECK(events->rescan);
+    CV_CHECK_EQ(events->observed_root, fs::canonical(d.root()));
+    CV_CHECK_EQ(capture.status().pending, std::size_t{1});
+    write_file(d.root() / "notes", "final");
+    auto modified = fs::last_write_time(d.root() / "notes");
+    events->events = {{"notes", true}, {"notes"}};
+    CV_REQUIRE(capture.poll(t + 90ms).ok());
+    CV_REQUIRE(capture.poll(t + 180ms).ok());
+    CV_CHECK_EQ(d.ws->version_count(), std::size_t{2});
+    CV_REQUIRE(capture.poll(t + 190ms).ok());
+    CV_CHECK_EQ(capture.status().captured, 1u);
+    CV_CHECK_EQ(fs::last_write_time(d.root() / "notes"), modified);
+    auto queue = d.ws->sync_pending();
+    CV_REQUIRE(queue.size() == 2);
+    const auto& op = queue.back().operation;
+    CV_CHECK(op.kind == OperationKind::edit);
+    CV_CHECK(op.before_hash == h("v1") && op.after_hash == h("final"));
+    CV_CHECK(op.version_hash.has_value());
+    CV_REQUIRE(d.ws->undo().ok());
+    CV_CHECK_EQ(d.file("notes"), "v1");
+    // A notification for the engine's own write must not invalidate redo.
+    events->events = {{"notes"}};
+    CV_REQUIRE(capture.poll(t + 200ms).ok());
+    CV_REQUIRE(capture.poll(t + 300ms).ok());
+    CV_CHECK_EQ(capture.status().captured, 1u);
+    CV_REQUIRE(d.ws->redo().ok());
+    CV_CHECK_EQ(d.file("notes"), "final");
+    CV_CHECK(d.ws->verify().ok());
+}
+
+CV_TEST(portable_watcher_pause_rescan_limits_and_deletion) {
+    using namespace std::chrono_literals;
+    Device d;
+    CV_REQUIRE(d.open().ok());
+    CaptureOptions opts;
+    opts.poll_interval = 10ms;
+    opts.debounce = 0ms;
+    opts.rescan_interval = 100ms;
+    opts.max_file_bytes = 10;
+    {
+        AutoCapture capture(*d.ws, opts);
+        auto t = AutoCapture::Clock::time_point{};
+        CV_REQUIRE(capture.poll(t).ok());
+        capture.pause();
+        write_file(d.root() / "new", "v1");
+        write_file(d.root() / "large", std::string(11, 'x'));
+        write_file(d.root() / "nested/.chronovault/state", "secret");
+        write_file(d.root() / "a.swp", "temp");
+        write_file(d.root() / ".cvtmp-lock", "temp");
+        write_file(d.dir.path / "outside", "external");
+        std::error_code ec;
+        fs::create_symlink(d.dir.path / "outside", d.root() / "link", ec);
+        fs::create_symlink(d.root() / ".chronovault/config.json", d.root() / "alias", ec);
+        CV_REQUIRE(capture.poll(t + 50ms).ok());
+        CV_CHECK_EQ(d.ws->version_count(), std::size_t{1});
+        capture.resume();
+        CV_REQUIRE(capture.poll(t + 60ms).ok());
+        CV_REQUIRE(d.ws->sync_pending().size() == 1);
+        CV_CHECK_EQ(d.ws->sync_pending().front().operation.path, "new");
+        CV_CHECK(d.ws->sync_pending().front().operation.kind == OperationKind::create);
+        CV_CHECK_EQ(capture.status().skipped, 1u);
+
+        // An editor preserved both mtime and size. The periodic scan still finds it.
+        auto modified = fs::last_write_time(d.root() / "new");
+        write_file(d.root() / "new", "v2");
+        fs::last_write_time(d.root() / "new", modified);
+        CV_REQUIRE(capture.poll(t + 90ms).ok());
+        CV_CHECK_EQ(capture.status().captured, 1u);
+        CV_REQUIRE(capture.poll(t + 165ms).ok());
+        CV_CHECK_EQ(capture.status().captured, 2u);
+        fs::remove(d.root() / "new");
+        CV_REQUIRE(capture.poll(t + 180ms).ok());
+        CV_CHECK_EQ(capture.status().captured, 3u);
+        CV_CHECK(d.ws->sync_pending().back().operation.kind == OperationKind::del);
+    }
+    d.close();
+    CV_REQUIRE(d.open().ok());
+    CV_REQUIRE(d.ws->undo().ok());
+    CV_CHECK_EQ(d.file("new"), "v2");
+    CV_CHECK(d.ws->verify().ok());
+}
+
+CV_TEST(watcher_rescans_do_not_starve_debounced_changes) {
+    using namespace std::chrono_literals;
+    Device d;
+    CV_REQUIRE(d.open().ok());
+    CaptureOptions opts;
+    opts.poll_interval = opts.rescan_interval = 50ms;
+    opts.debounce = 20ms;
+    opts.max_files_per_poll = 1;
+    AutoCapture capture(*d.ws, opts);
+    for (auto name : {"a", "b", "c"}) write_file(d.root() / name, name);
+    auto t = AutoCapture::Clock::time_point{};
+    for (int i = 0; i < 4; ++i) CV_REQUIRE(capture.poll(t + 50ms * i).ok());
+    CV_CHECK_EQ(capture.status().captured, 3u);
+}
+
+CV_TEST(watcher_does_not_delete_metadata_only_remote_files) {
+    Device a(kDevA), b(kDevB);
+    CV_REQUIRE(a.open().ok() && b.open().ok());
+    auto created = a.ws->execute(req(OperationKind::create, "remote", "abc"));
+    CV_REQUIRE(created.ok());
+    CV_REQUIRE(b.ws->sync_import({*created}).ok());
+    CaptureOptions options;
+    options.debounce = std::chrono::milliseconds(0);
+    AutoCapture capture(*b.ws, options);
+    CV_REQUIRE(capture.poll(AutoCapture::Clock::now()).ok());
+    CV_CHECK(!b.has("remote"));
+    CV_CHECK(b.ws->sync_pending().empty());
+    CV_CHECK_EQ(b.ws->version_count(), std::size_t{2});
 }
 
 CV_TEST_MAIN()

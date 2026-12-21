@@ -4,8 +4,10 @@
 #include "chronovault/chronovault_c.h"
 
 #include "chronovault/log.h"
+#include "chronovault/sha256.h"
 #include "chronovault/sync/queue_json.h"
 #include "chronovault/workspace/workspace.h"
+#include "chronovault/workspace/watcher.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -17,7 +19,10 @@
 using namespace chronovault;
 
 struct cv_engine {
+    explicit cv_engine(std::unique_ptr<Workspace> workspace) : ws(std::move(workspace)) {}
     std::unique_ptr<Workspace> ws;
+    std::mutex capture_mu;
+    std::unique_ptr<AutoCapture> capture;  // destroyed before ws
 };
 
 struct cv_cancel_token {
@@ -108,6 +113,66 @@ Json info_json(const Workspace& ws) {
                 {"head", ws.head_version_id()},
                 {"version_count", ws.version_count()},
                 {"pending_count", ws.sync_pending().size()}};
+}
+
+Json capture_json(const CaptureStatus& s) {
+    Json j{{"running", s.running}, {"paused", s.paused}, {"pending", s.pending},
+           {"captured", s.captured}, {"skipped", s.skipped}, {"errors", s.errors}};
+    if (s.last_error) j["last_error"] = error_json(*s.last_error)["error"];
+    return j;
+}
+
+Result<CaptureOptions> capture_options(const char* text) {
+    CaptureOptions opts;
+    if (!text) return opts;
+    auto json = parse_json(text);
+    CV_RETURN_IF_ERROR(json);
+    if (!json->is_object()) return Error{ErrorCode::invalid_argument, "capture options must be an object"};
+    for (const auto& [key, value] : json->items()) {
+        if (key != "poll_interval_ms" && key != "debounce_ms" && key != "rescan_interval_ms" &&
+            key != "max_files_per_poll" && key != "max_file_bytes") continue;
+        if (!value.is_number_unsigned()) return Error{ErrorCode::invalid_argument, "expected unsigned capture option"};
+        auto n = value.get<std::uint64_t>();
+        if (key == "max_file_bytes") {
+            opts.max_file_bytes = n;
+        } else if (n > UINT32_MAX) {
+            return Error{ErrorCode::invalid_argument, "capture option out of range"};
+        } else if (key == "max_files_per_poll") {
+            opts.max_files_per_poll = static_cast<std::size_t>(n);
+        } else if (key == "poll_interval_ms") {
+            opts.poll_interval = std::chrono::milliseconds(n);
+        } else if (key == "debounce_ms") {
+            opts.debounce = std::chrono::milliseconds(n);
+        } else {
+            opts.rescan_interval = std::chrono::milliseconds(n);
+        }
+    }
+    CV_RETURN_IF_ERROR(opts.validate());
+    return opts;
+}
+
+enum class CaptureAction { pause, resume, stop, status };
+
+cv_status control_capture(cv_engine* engine, CaptureAction action, char** out) {
+    CV_NEED_OUT(out);
+    return guarded(out, [&] {
+        CV_NEED_ENGINE(engine, out);
+        std::lock_guard lock(engine->capture_mu);
+        auto& capture = engine->capture;
+        if (!capture && action != CaptureAction::status && action != CaptureAction::stop)
+            return fail(out, ErrorCode::invalid_state, "capture has not started");
+        if (action == CaptureAction::pause) capture->pause();
+        if (capture && action == CaptureAction::stop) capture->request_stop();
+        if (action == CaptureAction::resume) capture->resume();
+        auto status = capture ? capture->status() : CaptureStatus{};
+        if (action == CaptureAction::stop) {
+            capture.reset();
+            status.running = status.paused = false;
+            status.pending = 0;
+        }
+        put(out, capture_json(status));
+        return CV_OK;
+    });
 }
 
 Json blob_info_json(const BlobInfo& info) {
@@ -342,6 +407,38 @@ CV_API cv_status cv_snapshot(cv_engine* engine, cv_cancel_token* cancel, cv_prog
     });
 }
 
+// ---- Automatic capture --------------------------------------------------------
+
+CV_API cv_status cv_capture_start(cv_engine* engine, const char* options_json, char** out_json) {
+    CV_NEED_OUT(out_json);
+    return guarded(out_json, [&] {
+        CV_NEED_ENGINE(engine, out_json);
+        auto options = capture_options(options_json);
+        if (!options.ok()) return fail(out_json, options.error());
+        std::lock_guard lock(engine->capture_mu);
+        if (engine->capture) return fail(out_json, ErrorCode::invalid_state, "capture already started");
+        auto capture = std::make_unique<AutoCapture>(*engine->ws, *options);
+        auto st = capture->start();
+        if (!st.ok()) return fail(out_json, st.error());
+        engine->capture = std::move(capture);
+        put(out_json, capture_json(engine->capture->status()));
+        return CV_OK;
+    });
+}
+
+CV_API cv_status cv_capture_pause(cv_engine* engine, char** out_json) {
+    return control_capture(engine, CaptureAction::pause, out_json);
+}
+CV_API cv_status cv_capture_resume(cv_engine* engine, char** out_json) {
+    return control_capture(engine, CaptureAction::resume, out_json);
+}
+CV_API cv_status cv_capture_stop(cv_engine* engine, char** out_json) {
+    return control_capture(engine, CaptureAction::stop, out_json);
+}
+CV_API cv_status cv_capture_status(cv_engine* engine, char** out_json) {
+    return control_capture(engine, CaptureAction::status, out_json);
+}
+
 // ---- Blob transfer ------------------------------------------------------------
 
 CV_API cv_status cv_blob_info(cv_engine* engine, const char* hash, char** out_json) {
@@ -395,7 +492,10 @@ CV_API cv_status cv_sync_pending(cv_engine* engine, char** out_json) {
     CV_NEED_OUT(out_json);
     return guarded(out_json, [&] {
         CV_NEED_ENGINE(engine, out_json);
-        put(out_json, sync::pending_json(engine->ws->sync_pending()));
+        DeltaStats stats;
+        auto result = sync::pending_json(engine->ws->sync_pending(&stats));
+        result["delta_stats"] = to_json(stats);
+        put(out_json, result);
         return CV_OK;
     });
 }
@@ -407,15 +507,29 @@ CV_API cv_status cv_sync_ack(cv_engine* engine, const char* ids_json, char** out
         if (!ids_json) return fail(out_json, ErrorCode::invalid_argument, "ids_json is null");
         auto j = parse_json(ids_json);
         if (!j.ok()) return fail(out_json, j.error());
-        if (!j->is_array()) return fail(out_json, ErrorCode::invalid_argument, "ids_json must be an array of ids");
+        const Json* list = &*j;
+        std::optional<std::unordered_set<std::string>> uploaded;
+        if (j->is_object() && j->contains("ids") && j->contains("uploaded_hashes")) {
+            list = &j->at("ids");
+            const auto& hashes = j->at("uploaded_hashes");
+            if (!hashes.is_array()) return fail(out_json, ErrorCode::invalid_argument, "uploaded_hashes must be an array");
+            uploaded.emplace();
+            for (const auto& h : hashes) {
+                if (!h.is_string() || !is_valid_content_hash(h.get_ref<const std::string&>()))
+                    return fail(out_json, ErrorCode::invalid_argument, "invalid uploaded content hash");
+                uploaded->insert(h.get<std::string>());
+            }
+        }
+        if (!list->is_array()) return fail(out_json, ErrorCode::invalid_argument, "expected an array of ids");
         std::vector<std::string> ids;
-        for (const auto& id : *j) {
+        for (const auto& id : *list) {
             if (!id.is_string()) return fail(out_json, ErrorCode::invalid_argument, "ids_json must contain strings");
             ids.push_back(id.get<std::string>());
         }
-        auto n = engine->ws->sync_ack(ids);
+        DeltaStats stats;
+        auto n = engine->ws->sync_ack(ids, &stats, uploaded ? &*uploaded : nullptr);
         if (!n.ok()) return fail(out_json, n.error());
-        put(out_json, Json{{"acked", *n}});
+        put(out_json, Json{{"acked", *n}, {"delta_stats", to_json(stats)}});
         return CV_OK;
     });
 }

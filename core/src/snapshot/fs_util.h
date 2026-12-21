@@ -20,6 +20,7 @@ Status atomic_write_file(const std::filesystem::path& target, const std::uint8_t
                          const std::filesystem::path& tmp_dir);
 
 /// Reads a whole regular file.
-Status read_whole_file(const std::filesystem::path& p, std::vector<std::uint8_t>& out);
+Status read_whole_file(const std::filesystem::path& p, std::vector<std::uint8_t>& out,
+                       std::uint64_t max_bytes = UINT64_MAX);
 
 } // namespace chronovault::detail

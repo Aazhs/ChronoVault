@@ -35,9 +35,23 @@ bool FileContentStore::contains(std::string_view hash) const {
     return fs::is_regular_file(blob_path(hash), ec);
 }
 
+std::optional<std::pair<std::uint64_t, std::uint64_t>> FileContentStore::blob_sizes(std::string_view hash) const {
+    if (!is_valid_content_hash(hash)) return std::nullopt;
+    std::error_code ec;
+    auto size = fs::file_size(blob_path(hash), ec);
+    if (ec || size < cipher_->overhead()) return std::nullopt;
+    return std::pair{size - cipher_->overhead(), size};
+}
+
 Result<std::string> FileContentStore::put(const Bytes& data) {
+    bool inserted;
+    return put_counted(data, inserted);
+}
+
+Result<std::string> FileContentStore::put_counted(const Bytes& data, bool& inserted) {
     std::string hash = content_hash(std::span<const std::uint8_t>(data));
-    if (contains(hash)) return hash;  // dedup
+    inserted = !contains(hash);
+    if (!inserted) return hash;  // dedup
     auto enc = cipher_->encrypt(data);
     CV_RETURN_IF_ERROR(enc);
     Status st = detail::atomic_write_file(blob_path(hash), enc->data(), enc->size(), dir_ / "tmp");

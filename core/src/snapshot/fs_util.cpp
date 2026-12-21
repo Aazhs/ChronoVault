@@ -102,10 +102,11 @@ Status atomic_write_file(const fs::path& target, const std::uint8_t* data, std::
     return {};
 }
 
-Status read_whole_file(const fs::path& p, std::vector<std::uint8_t>& out) {
+Status read_whole_file(const fs::path& p, std::vector<std::uint8_t>& out, std::uint64_t max_bytes) {
     std::error_code ec;
     auto size = fs::file_size(p, ec);
     if (ec) return io("cannot stat " + p.string(), ec);
+    if (size > max_bytes || size > out.max_size()) return {ErrorCode::unsupported, "file exceeds read limit"};
     std::ifstream f(p, std::ios::binary);
     if (!f) return Status(ErrorCode::io_error, "cannot open " + p.string());
     out.resize(static_cast<std::size_t>(size));

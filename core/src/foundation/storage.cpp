@@ -5,10 +5,20 @@
 
 namespace chronovault {
 
+Result<std::string> IContentStore::put_counted(const Bytes& data, bool& inserted) {
+    inserted = !contains(content_hash(data));
+    return put(data);
+}
+
 Result<std::string> MemoryContentStore::put(const Bytes& data) {
+    bool inserted;
+    return put_counted(data, inserted);
+}
+
+Result<std::string> MemoryContentStore::put_counted(const Bytes& data, bool& inserted) {
     auto hash = content_hash(data);
     std::lock_guard lock(mu_);
-    blobs_.try_emplace(hash, data);
+    inserted = blobs_.try_emplace(hash, data).second;
     return hash;
 }
 

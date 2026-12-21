@@ -68,6 +68,7 @@ Json manifest_to_json(const SnapshotManifest& m) {
               {"created_at", m.created_at},
               {"entries", std::move(entries)},
               {"total_size", m.total_size},
+              {"delta_stats", to_json(m.delta_stats)},
               {"manifest_hash", m.manifest_hash}};
     return j;
 }
@@ -100,6 +101,15 @@ Result<SnapshotManifest> manifest_from_json(const Json& j) {
         !get_str(j, "created_at", m.created_at) || !get_str(j, "manifest_hash", m.manifest_hash) ||
         !get_u64(j, "total_size", m.total_size))
         return R(shape("manifest missing or mistyped required field").error());
+    if (auto stats = j.find("delta_stats"); stats != j.end()) {
+        auto& d = m.delta_stats;
+        if (!stats->is_object() || !get_u64(*stats, "logical_bytes_changed", d.logical_bytes_changed) ||
+            !get_u64(*stats, "new_chunk_bytes", d.new_chunk_bytes) ||
+            !get_u64(*stats, "reused_chunk_bytes", d.reused_chunk_bytes) ||
+            !get_u64(*stats, "uploaded_bytes", d.uploaded_bytes) ||
+            (stats->contains("unavailable_blobs") && !get_u64(*stats, "unavailable_blobs", d.unavailable_blobs)))
+            return R(shape("malformed delta_stats").error());
+    }
     auto vit = j.find("version_id");
     if (vit != j.end() && !vit->is_null()) {
         if (!vit->is_string()) return R(shape("version_id must be string or null").error());

@@ -162,6 +162,19 @@
       }
     },
 
+    "DeltaStats": {
+      "description": "Per-call byte counters. Snapshot chunks and sync operation blobs have different deduplication scopes. See docs/core/sync.md.",
+      "type": "object",
+      "required": ["logical_bytes_changed", "new_chunk_bytes", "reused_chunk_bytes", "uploaded_bytes"],
+      "properties": {
+        "logical_bytes_changed": { "type": "integer", "minimum": 0 },
+        "new_chunk_bytes": { "type": "integer", "minimum": 0 },
+        "reused_chunk_bytes": { "type": "integer", "minimum": 0 },
+        "uploaded_bytes": { "type": "integer", "minimum": 0, "description": "Confirmed stored payload bytes, including encryption overhead." },
+        "unavailable_blobs": { "type": "integer", "minimum": 0, "description": "References omitted because the local blob size is unavailable." }
+      }
+    },
+
     "SnapshotManifest": {
       "type": "object",
       "required": ["id", "workspace_id", "created_at", "entries", "total_size", "manifest_hash"],
@@ -172,6 +185,7 @@
         "created_at": { "$ref": "#/$defs/Timestamp" },
         "entries": { "type": "array", "items": { "$ref": "#/$defs/ManifestEntry" }, "description": "Sorted by path." },
         "total_size": { "type": "integer", "minimum": 0 },
+        "delta_stats": { "$ref": "#/$defs/DeltaStats" },
         "manifest_hash": { "$ref": "#/$defs/ContentHash", "description": "Hash over the canonical serialization of `entries`." }
       }
     },
@@ -185,6 +199,75 @@
         "state": { "enum": ["pending", "in_flight", "failed", "acked"] },
         "next_attempt_at": { "$ref": "#/$defs/Timestamp" },
         "last_error": { "type": "string" }
+      }
+    },
+
+    "SyncPending": {
+      "type": "object",
+      "required": ["pending"],
+      "properties": {
+        "pending": { "type": "array", "items": { "$ref": "#/$defs/QueuedOperation" } },
+        "delta_stats": { "$ref": "#/$defs/DeltaStats" }
+      }
+    },
+
+    "SyncAckRequest": {
+      "oneOf": [
+        { "type": "array", "items": { "type": "string" } },
+        {
+          "type": "object",
+          "required": ["ids", "uploaded_hashes"],
+          "properties": {
+            "ids": { "type": "array", "items": { "type": "string" } },
+            "uploaded_hashes": { "type": "array", "items": { "$ref": "#/$defs/ContentHash" } }
+          }
+        }
+      ]
+    },
+
+    "SyncAckResult": {
+      "type": "object",
+      "required": ["acked"],
+      "properties": {
+        "acked": { "type": "integer", "minimum": 0 },
+        "delta_stats": { "$ref": "#/$defs/DeltaStats" }
+      }
+    },
+
+    "SyncImportResult": {
+      "type": "object",
+      "required": ["imported", "skipped", "conflict_branches"],
+      "properties": {
+        "imported": { "type": "integer", "minimum": 0 },
+        "skipped": { "type": "integer", "minimum": 0 },
+        "conflict_branches": { "type": "array", "items": { "$ref": "#/$defs/Branch" } },
+        "delta_stats": { "$ref": "#/$defs/DeltaStats" }
+      }
+    },
+
+    "CaptureOptions": {
+      "type": "object",
+      "description": "rescan_interval_ms must exceed debounce_ms and be at least poll_interval_ms.",
+      "properties": {
+        "poll_interval_ms": { "type": "integer", "minimum": 10, "maximum": 86400000, "default": 1000 },
+        "debounce_ms": { "type": "integer", "minimum": 0, "maximum": 86399999, "default": 500 },
+        "rescan_interval_ms": { "type": "integer", "minimum": 10, "maximum": 86400000, "default": 60000 },
+        "max_file_bytes": { "type": "integer", "minimum": 1, "maximum": 18446744073709551615, "default": 33554432 },
+        "max_files_per_poll": { "type": "integer", "minimum": 1, "maximum": 4294967295, "default": 64 }
+      }
+    },
+
+    "CaptureStatus": {
+      "type": "object",
+      "required": ["running", "paused", "pending", "captured", "skipped", "errors"],
+      "properties": {
+        "running": { "type": "boolean" },
+        "paused": { "type": "boolean" },
+        "pending": { "type": "integer", "minimum": 0 },
+        "captured": { "type": "integer", "minimum": 0 },
+        "skipped": { "type": "integer", "minimum": 0 },
+        "errors": { "type": "integer", "minimum": 0 },
+        "last_error": { "$ref": "#/$defs/ErrorResponse/properties/error" }
       }
     },
 

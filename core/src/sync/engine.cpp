@@ -9,10 +9,48 @@ namespace chronovault::sync {
 
 static constexpr const char* kLog = "sync.engine";
 
+namespace {
+
+// Sync transports reference whole operation blobs. Count each changed file
+// logically, and each content hash at most once as new in a batch.
+class BatchStats {
+public:
+    BatchStats(const SyncEngineConfig& cfg, DeltaStats* stats) : cfg_(cfg), stats_(stats) {
+        if (stats_) *stats_ = {};
+    }
+
+    void add(const Operation& op, std::optional<bool> uploaded = std::nullopt) {
+        if (!stats_ || !op.after_hash || op.before_hash == op.after_hash ||
+            op.kind == OperationKind::move || op.kind == OperationKind::rename) return;
+        const auto& hash = *op.after_hash;
+        auto sizes = cfg_.blob_sizes ? cfg_.blob_sizes(hash) : std::nullopt;
+        if (!sizes) {
+            ++stats_->unavailable_blobs;
+            return;
+        }
+        const auto [plain, stored] = *sizes;
+        stats_->logical_bytes_changed += plain;
+        if (uploaded.value_or(true) && seen_.insert(hash).second) {
+            stats_->new_chunk_bytes += plain;
+            if (uploaded.value_or(false)) stats_->uploaded_bytes += stored;
+        } else {
+            stats_->reused_chunk_bytes += plain;
+        }
+    }
+
+private:
+    const SyncEngineConfig& cfg_;
+    DeltaStats* stats_;
+    std::unordered_set<std::string> seen_;
+};
+
+} // namespace
+
 Json to_json(const ImportResult& r) {
     Json arr = Json::array();
     for (const auto& b : r.conflict_branches) arr.push_back(to_json(b));
-    return Json{{"imported", r.imported}, {"skipped", r.skipped}, {"conflict_branches", std::move(arr)}};
+    return Json{{"imported", r.imported}, {"skipped", r.skipped}, {"conflict_branches", std::move(arr)},
+                {"delta_stats", chronovault::to_json(r.delta_stats)}};
 }
 
 SyncEngine::SyncEngine(SyncEngineConfig config, SyncEngineDeps deps)
@@ -33,19 +71,29 @@ Result<bool> SyncEngine::enqueue(const Operation& op) {
     return queue_->enqueue(op);
 }
 
-std::vector<QueuedOperation> SyncEngine::pending() const {
+std::vector<QueuedOperation> SyncEngine::pending(DeltaStats* stats) const {
     auto all = queue_->snapshot();
     all.erase(std::remove_if(all.begin(), all.end(), [](const auto& r) { return r.state == QueueState::acked; }),
               all.end());
+    if (stats) {
+        BatchStats batch(cfg_, stats);
+        for (const auto& r : all) batch.add(r.operation);
+    }
     return all;
 }
 
-Result<std::size_t> SyncEngine::ack(const std::vector<std::string>& ids) {
+Result<std::size_t> SyncEngine::ack(const std::vector<std::string>& ids, DeltaStats* stats,
+                                    const std::unordered_set<std::string>* uploaded_hashes) {
+    BatchStats batch(cfg_, stats);
     std::size_t n = 0;
     for (const auto& id : ids) {
         auto rec = queue_->find(id);
         if (!rec || rec->state == QueueState::acked) continue;
         CV_RETURN_IF_ERROR(queue_->ack(id));
+        std::optional<bool> uploaded;
+        if (uploaded_hashes && rec->operation.after_hash)
+            uploaded = uploaded_hashes->contains(*rec->operation.after_hash);
+        batch.add(rec->operation, uploaded);
         ++n;
     }
     return n;
@@ -85,6 +133,7 @@ void SyncEngine::handle_failure(const QueuedOperation& rec, const Error& err, Ti
 Result<RunReport> SyncEngine::run_once(const LongOpContext& ctx) {
     std::lock_guard run_lk(run_mu_);
     RunReport rep;
+    BatchStats pushed(cfg_, &rep.delta_stats);
     CV_RETURN_IF_ERROR(ctx.check_cancel());
 
     // ---- push phase ----
@@ -121,7 +170,12 @@ Result<RunReport> SyncEngine::run_once(const LongOpContext& ctx) {
                     handle_failure(r, it->second->error.value_or(Error{ErrorCode::internal, "rejected"}), now, rep);
                 } else {
                     auto st = queue_->ack(r.operation.id);
-                    if (st.ok()) ++rep.acked; else log::error(kLog, "ack failed: " + st.message());
+                    if (st.ok()) {
+                        ++rep.acked;
+                        pushed.add(r.operation, it->second->uploaded_blob);
+                    } else {
+                        log::error(kLog, "ack failed: " + st.message());
+                    }
                 }
             }
         }
@@ -179,6 +233,7 @@ Result<ImportResult> SyncEngine::import_remote(std::vector<Operation> ops) {
 
     std::lock_guard lk(mu_);
     ImportResult res;
+    BatchStats imported(cfg_, &res.delta_stats);
 
     std::vector<Operation> work = std::move(held_);
     held_.clear();
@@ -208,7 +263,8 @@ Result<ImportResult> SyncEngine::import_remote(std::vector<Operation> ops) {
 
     std::vector<Group> groups;
     std::unordered_map<std::string, std::size_t> group_of_version;
-    auto mark_seen = [this](const Operation& op) {
+    auto mark_seen = [this, &imported](const Operation& op) {
+        imported.add(op);
         seen_ids_.insert(op.id);
         seen_keys_.insert(op.idempotency_key);
     };

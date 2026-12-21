@@ -37,6 +37,7 @@ struct SnapshotManifest {
     std::vector<ManifestEntry> entries;   // strictly sorted by path (byte order)
     std::uint64_t total_size = 0;
     std::string manifest_hash;
+    DeltaStats delta_stats;  // excluded from canonical manifest bytes
     friend bool operator==(const SnapshotManifest&, const SnapshotManifest&) = default;
 };
 
@@ -61,7 +62,8 @@ Result<SnapshotManifest> create_snapshot(IWorkspaceFs& fs, IContentStore& store,
                                          const std::string& workspace_id,
                                          const std::optional<std::string>& version_id = std::nullopt,
                                          const LongOpContext& ctx = {},
-                                         const ChunkerConfig& chunker = {});
+                                         const ChunkerConfig& chunker = {},
+                                         const SnapshotManifest* previous = nullptr);
 
 /// Reassembles one entry, verifying each chunk hash and the file hash.
 Result<Bytes> read_entry(const ManifestEntry& entry, const IContentStore& store);

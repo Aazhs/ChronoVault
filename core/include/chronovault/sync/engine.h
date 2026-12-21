@@ -9,6 +9,7 @@
 #include "chronovault/sync/retry.h"
 #include "chronovault/sync/transport.h"
 
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -42,6 +43,7 @@ struct ImportResult {
     std::size_t imported = 0;  // applied or placed on a conflict branch
     std::size_t skipped = 0;   // echoes, duplicates, ops held awaiting their parent
     std::vector<Branch> conflict_branches;
+    DeltaStats delta_stats;
 };
 Json to_json(const ImportResult& r);
 
@@ -54,6 +56,7 @@ struct RunReport {
     ImportResult import;
     Status push_status;
     Status pull_status;
+    DeltaStats delta_stats;  // acknowledged push batch
 };
 
 struct SyncEngineConfig {
@@ -61,6 +64,8 @@ struct SyncEngineConfig {
     std::string device_id;
     RetryConfig retry;
     std::size_t push_batch_size = 50;
+    // Optional size lookup for local blobs: {plaintext, stored payload}.
+    std::function<std::optional<std::pair<std::uint64_t, std::uint64_t>>(std::string_view)> blob_sizes{};
 };
 
 struct SyncEngineDeps {
@@ -89,9 +94,10 @@ public:
     Result<ImportResult> import_remote(std::vector<Operation> ops);
 
     /// Queue records that are not acked yet (pending, in_flight, failed), FIFO.
-    std::vector<QueuedOperation> pending() const;
+    std::vector<QueuedOperation> pending(DeltaStats* stats = nullptr) const;
     /// Marks ids acknowledged by the server; unknown ids are ignored. Returns count.
-    Result<std::size_t> ack(const std::vector<std::string>& ids);
+    Result<std::size_t> ack(const std::vector<std::string>& ids, DeltaStats* stats = nullptr,
+                            const std::unordered_set<std::string>* uploaded_hashes = nullptr);
     /// Moves failed records back to pending with attempts reset. Returns count.
     Result<std::size_t> retry_failed();
 

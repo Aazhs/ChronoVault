@@ -10,6 +10,12 @@
 
 namespace chronovault {
 
+Json to_json(const DeltaStats& s) {
+    return Json{{"logical_bytes_changed", s.logical_bytes_changed}, {"new_chunk_bytes", s.new_chunk_bytes},
+                {"reused_chunk_bytes", s.reused_chunk_bytes}, {"uploaded_bytes", s.uploaded_bytes},
+                {"unavailable_blobs", s.unavailable_blobs}};
+}
+
 std::string_view to_string(OperationKind k) noexcept {
     switch (k) {
         case OperationKind::create: return "create";

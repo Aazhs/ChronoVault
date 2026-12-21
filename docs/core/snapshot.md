@@ -77,6 +77,27 @@ any semantic or hash mismatch -> `integrity_failure`.
   (not allowed together with a single `path`).
 * `read_file_from_manifest`, `manifest_hashes`, `diff_manifests` (added/removed/modified path lists).
 
+## Snapshot deltas (CV-16)
+
+`cv_snapshot` includes `delta_stats` in the manifest. It compares file paths
+and plaintext hashes with the last successful snapshot of this workspace.
+`manifests/latest` points to its UUID and advances after the new manifest is
+written. A missing or unreadable baseline counts all current files as changed.
+C++ callers of `create_snapshot` may pass a previous manifest explicitly.
+
+- `logical_bytes_changed` sums the current sizes of added and modified files.
+  Removed files contribute zero. Renaming to a new path counts that file once.
+- `new_chunk_bytes` sums newly stored plaintext chunk sizes. `reused_chunk_bytes`
+  sums existing chunks, including duplicates in the same scan and chunks
+  already stored by an operation. Their sum equals `total_size` for the entire
+  snapshot. An unchanged snapshot can therefore report zero changed bytes
+  and full reuse.
+- `uploaded_bytes` and `unavailable_blobs` are zero for local snapshots.
+  [Sync receipts](sync.md#delta-statistics-cv-16) account for network uploads.
+
+The counters are advisory and excluded from the canonical manifest hash.
+Older manifests without counters still load.
+
 ## Encryption boundary
 
 The same `FileContentStore` handles operation content and snapshot chunks.
