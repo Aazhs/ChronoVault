@@ -146,7 +146,11 @@ void main() {
         OperationRequest.create('x.txt', 'original'),
       );
       await a.core.execute(OperationRequest.edit('x.txt', 'replacement'));
-      expect((await a.engine.syncOnce(ws)).blobsUploaded, 2);
+      final upload = await a.engine.syncOnce(ws);
+      expect(upload.blobsUploaded, 2);
+      expect(upload.deltaStats!.newChunkBytes, 19);
+      expect(upload.deltaStats!.uploadedBytes, 19 + 2 * 60);
+      expect(upload.bytesUploaded, upload.deltaStats!.uploadedBytes);
       final hash = first.operation.afterHash!;
       final info = await a.core.blobInfo(hash);
       expect(info.keyId, key.metadata.id);
@@ -163,7 +167,9 @@ void main() {
       expect((await b.core.blobInfo(hash)).present, isFalse);
       expect(b.engine.cursors.pullCursor(ws), 0);
       object.last ^= 1;
-      await b.engine.syncOnce(ws);
+      final pull = await b.engine.syncOnce(ws);
+      expect(pull.importedStats!.logicalBytesChanged, 19);
+      expect(pull.deltaStats!.logicalBytesChanged, 0);
       expect(b.read('x.txt'), 'replacement');
       await b.core.checkout(first.operation.versionId);
       expect(b.read('x.txt'), 'original');
@@ -232,6 +238,23 @@ void main() {
       File(p.join(root.path, 'x.txt')).readAsStringSync(),
       'from the adapter',
     );
+    final controller = container.read(syncControllerProvider.notifier);
+    await b.execute(OperationRequest.create('first.txt', '123'));
+    await controller.syncNow();
+    await b.execute(OperationRequest.create('copy.txt', '123'));
+    await controller.syncNow();
+    final totals = container.read(syncControllerProvider);
+    expect(
+      totals.totalDelta,
+      const DeltaStats(
+        logicalBytesChanged: 6,
+        newChunkBytes: 3,
+        reusedChunkBytes: 3,
+        uploadedBytes: 63,
+      ),
+    );
+    expect(totals.totalUploadedBytes, 63);
+    expect(totals.lastReport!.deltaStats!.reusedChunkBytes, 3);
     keys.lock();
     expect(await container.read(coreSessionProvider.future), isFalse);
     expect(b.isOpen, isFalse);
@@ -273,6 +296,47 @@ void main() {
         expect(wire, isNot(contains(secret)));
       }
       expect(server.operations.first.$2.afterHash, 'sha256:$address');
+    },
+  );
+
+  test(
+    'multi-batch receipts count ciphertext overhead and reuse only once',
+    () async {
+      final a = await device('a', email: 'alice@example.test');
+      final ws = (await a.core.workspaceInfo()).workspaceId;
+      await a.cloud.createWorkspace(id: ws, name: 'W');
+      final engine = SyncEngine(
+        core: a.core,
+        cloud: a.cloud,
+        cipher: a.engine.cipher,
+        cursors: a.engine.cursors,
+        workspaceRoot: a.root,
+        batchSize: 1,
+      );
+      await a.core.execute(OperationRequest.create('a', 'abc'));
+      await a.core.execute(OperationRequest.create('b', 'abc'));
+      final first = await engine.syncOnce(ws);
+      expect(
+        first.deltaStats,
+        const DeltaStats(
+          logicalBytesChanged: 6,
+          newChunkBytes: 3,
+          reusedChunkBytes: 3,
+          uploadedBytes: 63,
+        ),
+      );
+      expect(first.bytesUploaded, 63);
+      expect((await engine.syncOnce(ws)).deltaStats, const DeltaStats());
+      await a.core.execute(OperationRequest.create('c', 'abc'));
+      final reused = await engine.syncOnce(ws);
+      expect(
+        reused.deltaStats,
+        const DeltaStats(logicalBytesChanged: 3, reusedChunkBytes: 3),
+      );
+      expect(reused.bytesUploaded, 0);
+      final address = server.blobs.keys.single.split('/').last;
+      expect(await a.cloud.uploadBlob(ws, address, Uint8List(100)), isFalse);
+      expect(server.blobs.values.single.length, 63);
     },
   );
 

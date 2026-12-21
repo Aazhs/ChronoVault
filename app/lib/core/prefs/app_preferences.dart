@@ -1,6 +1,9 @@
 import 'package:material_ui/material_ui.dart' show ThemeMode;
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// Consent is local to one folder. Manual pause survives a relaunch.
+enum CapturePreference { off, enabled, paused }
+
 /// Non-secret local preferences. Secrets belong in [SecureStore].
 ///
 /// Reads are synchronous (values are loaded at startup) so providers can
@@ -27,6 +30,9 @@ abstract class AppPreferences {
   /// Last pulled `server_seq` per cloud workspace (CV-10).
   int pullCursor(String workspaceId);
   Future<void> setPullCursor(String workspaceId, int seq);
+
+  CapturePreference capturePreference(String root);
+  Future<void> setCapturePreference(String root, CapturePreference value);
 
   /// Sync automatically (on changes, realtime and reconnect). Default true.
   bool get autoSync;
@@ -100,6 +106,23 @@ class SharedPreferencesAppPreferences implements AppPreferences {
       _prefs.setInt('pull_cursor:$workspaceId', seq);
 
   @override
+  CapturePreference capturePreference(String root) {
+    final name = _prefs.getString('capture:$root');
+    return CapturePreference.values.where((v) => v.name == name).firstOrNull ??
+        CapturePreference.off;
+  }
+
+  @override
+  Future<void> setCapturePreference(
+    String root,
+    CapturePreference value,
+  ) async {
+    if (!await _prefs.setString('capture:$root', value.name)) {
+      throw StateError('Could not save capture preference');
+    }
+  }
+
+  @override
   bool get autoSync => _prefs.getBool('auto_sync') ?? true;
 
   @override
@@ -133,6 +156,18 @@ class InMemoryAppPreferences implements AppPreferences {
   @override
   Future<void> setAiReviewConsent(bool consent) async =>
       aiReviewConsent = consent;
+
+  final _capture = <String, CapturePreference>{};
+  @override
+  CapturePreference capturePreference(String root) =>
+      _capture[root] ?? CapturePreference.off;
+  @override
+  Future<void> setCapturePreference(
+    String root,
+    CapturePreference value,
+  ) async {
+    _capture[root] = value;
+  }
 
   final Map<String, String> linked = {};
   final Map<String, int> cursors = {};

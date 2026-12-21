@@ -12,11 +12,15 @@ void main() {
     expect(prefs.onboardingDone, isFalse);
     expect(prefs.aiReviewConsent, isFalse);
     expect(prefs.lastWorkspace, isNull);
+    expect(prefs.capturePreference('/w'), CapturePreference.off);
+    await prefs.setCapturePreference('/w', CapturePreference.paused);
     await prefs.setThemeMode(ThemeMode.dark);
     await prefs.setLastWorkspace('/w');
     await prefs.setOnboardingDone(true);
     await prefs.setAiReviewConsent(true);
     final again = await SharedPreferencesAppPreferences.load();
+    expect(again.capturePreference('/w'), CapturePreference.paused);
+    expect(again.capturePreference('/another'), CapturePreference.off);
     expect(again.themeMode, ThemeMode.dark);
     expect(again.lastWorkspace, '/w');
     expect(again.onboardingDone, isTrue);

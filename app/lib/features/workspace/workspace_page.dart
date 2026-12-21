@@ -97,10 +97,18 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
           _core.snapshot(cancel: cancel, onProgress: onProgress),
     );
     if (manifest != null && mounted) {
+      final stats = manifest.deltaStats;
+      final breakdown = stats == null
+          ? ''
+          : AppLocalizations.of(context).deltaSnapshot(
+              formatBytes(stats.logicalBytesChanged),
+              formatBytes(stats.newChunkBytes),
+              formatBytes(stats.reusedChunkBytes),
+            );
       showMessage(
         context,
         'Snapshot saved: ${manifest.entries.length} files, '
-        '${formatBytes(manifest.totalSize)}',
+        '${formatBytes(manifest.totalSize)}${breakdown.isEmpty ? '' : ' · $breakdown'}',
       );
     }
   }

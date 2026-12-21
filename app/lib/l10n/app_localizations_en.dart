@@ -191,4 +191,71 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get keyStopPrompt =>
       'Unlink this folder? Local history and the saved key stay on this device.';
+
+  @override
+  String get captureTitle => 'Record external saves';
+
+  @override
+  String get captureHint =>
+      'Track creates, edits and deletions in this folder. Temporary files, editor backups and the private state folder are ignored. Captured changes can sync to linked devices.';
+
+  @override
+  String get captureUnavailable =>
+      'Open an unlocked workspace with a supported native core to record external saves.';
+
+  @override
+  String get capturePause => 'Pause capture';
+
+  @override
+  String get captureResume => 'Resume capture';
+
+  @override
+  String get capturePaused => 'Capture paused';
+
+  @override
+  String get captureFailed =>
+      'Couldn’t update capture. Check folder access and try again.';
+
+  @override
+  String get captureRetry => 'Retry';
+
+  @override
+  String captureStatus(int captured, int pending, int skipped, int errors) {
+    return '$captured recorded · $pending pending · $skipped skipped · $errors errors';
+  }
+
+  @override
+  String deltaSummary(String changed, String uploaded) {
+    return '$changed changed · $uploaded uploaded';
+  }
+
+  @override
+  String deltaBreakdown(String fresh, String reused) {
+    return '$fresh new · $reused reused';
+  }
+
+  @override
+  String deltaSession(String changed, String fresh, String reused) {
+    return 'This session · $changed changed · $fresh new · $reused reused';
+  }
+
+  @override
+  String deltaIncoming(String changed, String fresh, String reused) {
+    return 'Received changes · $changed changed · $fresh new · $reused reused';
+  }
+
+  @override
+  String deltaUnknown(int count) {
+    return 'Blob sizes unavailable for $count references.';
+  }
+
+  @override
+  String deltaTransfers(String uploaded, String downloaded) {
+    return 'Session transfers · $uploaded uploaded · $downloaded downloaded';
+  }
+
+  @override
+  String deltaSnapshot(String changed, String fresh, String reused) {
+    return '$changed changed · $fresh new · $reused reused';
+  }
 }

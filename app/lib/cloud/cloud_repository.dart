@@ -61,7 +61,10 @@ abstract class CloudRepository {
 
   /// Ciphertext only, addressed by a workspace HMAC (64 lowercase hex).
   Future<bool> hasBlob(String workspaceId, String address);
-  Future<void> uploadBlob(
+
+  /// True only when this request created the object. A concurrent upload
+  /// winning the race is a successful deduplication, with no receipt.
+  Future<bool> uploadBlob(
     String workspaceId,
     String address,
     Uint8List ciphertext,

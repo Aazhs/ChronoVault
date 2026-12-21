@@ -252,7 +252,7 @@ class FakeCloudRepository implements CloudRepository {
   }
 
   @override
-  Future<void> uploadBlob(
+  Future<bool> uploadBlob(
     String workspaceId,
     String address,
     Uint8List ciphertext,
@@ -262,10 +262,10 @@ class FakeCloudRepository implements CloudRepository {
     if (role == null || role == 'viewer') {
       throw const CloudException('Not allowed to upload', code: '403');
     }
-    server.blobs.putIfAbsent(
-      '$workspaceId/${blobKey(address)}',
-      () => Uint8List.fromList(ciphertext),
-    );
+    final path = '$workspaceId/${blobKey(address)}';
+    if (server.blobs.containsKey(path)) return false;
+    server.blobs[path] = Uint8List.fromList(ciphertext);
+    return true;
   }
 
   @override

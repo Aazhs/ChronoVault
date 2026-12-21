@@ -198,6 +198,7 @@ class SyncState {
     this.lastReport,
     this.message,
     this.nextRetryAt,
+    this.totalDelta = const DeltaStats(),
     this.totalUploadedBytes = 0,
     this.totalDownloadedBytes = 0,
     this.unreadConflicts = const [],
@@ -209,6 +210,7 @@ class SyncState {
   final SyncReport? lastReport;
   final String? message;
   final DateTime? nextRetryAt;
+  final DeltaStats totalDelta;
   final int totalUploadedBytes;
   final int totalDownloadedBytes;
 
@@ -224,6 +226,7 @@ class SyncState {
     bool clearMessage = false,
     DateTime? nextRetryAt,
     bool clearRetry = false,
+    DeltaStats? totalDelta,
     int? totalUploadedBytes,
     int? totalDownloadedBytes,
     List<Branch>? unreadConflicts,
@@ -234,6 +237,7 @@ class SyncState {
     lastReport: lastReport ?? this.lastReport,
     message: clearMessage ? null : (message ?? this.message),
     nextRetryAt: clearRetry ? null : (nextRetryAt ?? this.nextRetryAt),
+    totalDelta: totalDelta ?? this.totalDelta,
     totalUploadedBytes: totalUploadedBytes ?? this.totalUploadedBytes,
     totalDownloadedBytes: totalDownloadedBytes ?? this.totalDownloadedBytes,
     unreadConflicts: unreadConflicts ?? this.unreadConflicts,
@@ -423,6 +427,8 @@ class SyncController extends Notifier<SyncState> {
                   'this device.'
             : null,
         clearMessage: !rejected,
+        totalDelta:
+            state.totalDelta + (report.deltaStats ?? const DeltaStats()),
         totalUploadedBytes: state.totalUploadedBytes + report.bytesUploaded,
         totalDownloadedBytes:
             state.totalDownloadedBytes + report.bytesDownloaded,

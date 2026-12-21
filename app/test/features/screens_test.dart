@@ -7,7 +7,10 @@ import 'package:chronovault/app/router.dart';
 import 'package:chronovault/app/routes.dart';
 import 'package:chronovault/cloud/cloud_providers.dart';
 import 'package:chronovault/cloud/fake_cloud_repository.dart';
+import 'package:chronovault/cloud/sync_engine.dart';
 import 'package:chronovault/core/contracts/contracts.dart';
+import 'package:chronovault/features/sync/sync_page.dart';
+import 'package:chronovault/l10n/app_localizations.dart';
 import 'package:chronovault/core/factory/core_factory.dart';
 import 'package:chronovault/core/mock/mock_core_service.dart';
 import 'package:chronovault/core/prefs/app_preferences.dart';
@@ -187,6 +190,50 @@ void main() {
       '# Demo workspace\n\nWelcome to ChronoVault.\n',
     );
   });
+
+  testWidgets(
+    'sync shows acknowledged deltas, session totals and missing sizes',
+    (tester) async {
+      final report = SyncReport()
+        ..deltaStats = const DeltaStats(
+          logicalBytesChanged: 6,
+          newChunkBytes: 3,
+          reusedChunkBytes: 3,
+          uploadedBytes: 63,
+        )
+        ..imported = 1
+        ..importedStats = const DeltaStats(unavailableBlobs: 1);
+      const state = SyncState(
+        phase: SyncPhase.idle,
+        totalUploadedBytes: 124,
+        totalDownloadedBytes: 70,
+        totalDelta: DeltaStats(
+          logicalBytesChanged: 7,
+          newChunkBytes: 4,
+          reusedChunkBytes: 3,
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          home: Scaffold(
+            body: SyncReportCard(report: report, state: state),
+          ),
+        ),
+      );
+      expect(find.text('6 B changed · 63 B uploaded'), findsOneWidget);
+      expect(find.text('3 B new · 3 B reused'), findsOneWidget);
+      expect(
+        find.text('This session · 7 B changed · 4 B new · 3 B reused'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Session transfers · 124 B uploaded · 70 B downloaded'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Blob sizes unavailable'), findsOneWidget);
+    },
+  );
 
   testWidgets('sync offers to link a folder after sign-up', (tester) async {
     final c = await tester.start(AppRoutes.sync);

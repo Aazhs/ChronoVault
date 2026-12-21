@@ -182,3 +182,23 @@ abstract interface class EncryptedWorkspaceCore implements CoreService {
   Future<Uint8List> exportBlob(String hash);
   Future<void> importBlob(String hash, Uint8List ciphertext);
 }
+
+/// Additive sync capability. Keep the original array-based calls for older
+/// libraries and clients that cannot provide storage receipts.
+abstract interface class DeltaSyncCore implements CoreService {
+  Future<SyncPendingBatch> syncPendingWithStats();
+  Future<DeltaStats> syncAckWithReceipts(
+    List<String> ids,
+    Set<String> uploadedHashes,
+  );
+}
+
+/// The core owns one watcher per open workspace and joins it on close.
+abstract interface class CaptureCore implements CoreService {
+  bool get supportsCapture;
+  Future<CaptureStatus> captureStart(CaptureOptions options);
+  Future<CaptureStatus> captureStatus();
+  Future<CaptureStatus> capturePause();
+  Future<CaptureStatus> captureResume();
+  Future<CaptureStatus> captureStop();
+}

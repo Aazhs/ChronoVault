@@ -2,7 +2,7 @@
 
 The plan is designed for two developers working simultaneously. Each workstream has a clear contract so neither person needs to wait for unfinished UI or backend code.
 
-## Status (2026-12-21)
+## Status (2026-12-22)
 
 | Task | Status | Where | Verification |
 |------|--------|-------|--------------|
@@ -21,10 +21,10 @@ The plan is designed for two developers working simultaneously. Each workstream 
 | CV-12 Product hardening | 🟡 Partly done | Settings, crash-report hook (`app/lib/app/crash_reporting.dart`), shortcuts, CI (`.github/workflows/`) | Widget tests; CI on push. Open: ARB localization of the new screens, release signing |
 | CV-13 AI Version Review | ✅ Done | `app/lib/review/`, `app/lib/features/review/`, `supabase/functions/review-version/` (Gemini) | `test/review/`, `deno test …/review_test.ts`, live smoke test (cache hit verified) |
 | CV-14 Tamper-evident history | ✅ Done | `core/include/chronovault/integrity.h`, `docs/core/integrity.md`, migration `20261221000008` | `test_foundation_integrity` (golden vectors), `test_graph_version_tree`, `test_workspace`, `cli_e2e`, SQL `08_version_hash.sql` |
-| CV-15 End-to-end encryption | 🟡 Core implemented, app integration pending | `docs/core/snapshot.md`, `docs/core/workspace.md` | `test_snapshot_store`, `test_capi` |
-| CV-16 Delta sync stats | 🟡 Core implemented | [Snapshot](docs/core/snapshot.md) and [sync](docs/core/sync.md) counters. Host upload receipts still need app wiring | `test_snapshot_manifest`, `test_capi` |
+| CV-15 End-to-end encryption | 🟡 Encrypted sync and key management implemented | [Secure storage, recovery and CVB1 transfer](docs/cloud.md#encrypted-sync-and-recovery-cv-15). Existing plaintext stores need migration. Rotation is planned | Native and Flutter encryption tests, two-device fake cloud |
+| CV-16 Delta sync stats | ✅ Done | [Snapshot deltas](docs/core/snapshot.md#snapshot-deltas-cv-16), [upload receipts and sync totals](docs/cloud.md#sync-byte-accounting-cv-16) | Native snapshot and sync tests, Flutter FFI, multi-batch and UI tests |
 | CV-17 `cv` CLI | ✅ Done | `core/tools/cv`, `docs/cli.md` | `cli_e2e` (two devices + conflict + tamper detection) |
-| CV-18 Auto-capture file watcher | 🟡 Core implemented | [Portable watcher and opt-in ABI](docs/core/capture.md). App lifecycle wiring pending | `test_workspace`, `test_capi` |
+| CV-18 Auto-capture file watcher | ✅ Portable watcher and Flutter lifecycle implemented | [Per-folder opt-in and pause controls](docs/app.md#external-file-capture-cv-18), [native ignore rules](docs/core/capture.md). Physical mobile lifecycle and battery checks remain | Native workspace and C ABI tests, Flutter FFI and widget tests |
 | CV-19 Time-travel scrubber | ✅ Done | `app/lib/features/history/file_history_page.dart`, `CoreService.readTextAt` | Widget test in `app/test/features/` |
 | CV-20 Structure-aware diffs | 🔵 Backlog | — | Add-on #7 |
 | CV-21 Natural-language history search | ⚪ Later | — | Add-on #8 |
@@ -38,7 +38,7 @@ Legend: 🟢 committed to now, 🟡 after M2 if on schedule, 🔵 high-impact ba
 
 Setup and run instructions for everything are in [docs/getting-started.md](docs/getting-started.md). Cloud, sync, AI review and deployment: [docs/cloud.md](docs/cloud.md).
 
-The core supports encrypted blob transfer by content hash. The app still needs to adopt the new [ABI calls](docs/core/workspace.md#blob-transfer-through-abi-v1) and manage keys.
+The app uses the [encrypted blob ABI](docs/core/workspace.md#blob-transfer-through-abi-v1) for encrypted native stores and a compatible Dart adapter for existing plaintext stores. The latter can upload only versions still available in the working tree. Capture is opt-in for each folder.
 
 **How to verify:**
 
@@ -130,7 +130,7 @@ Build the opt-in review pipeline over deterministic diffs. Define a provider int
 
 ## Add-ons (ranked by impact vs effort)
 
-**Decision:** commit to CV-14, CV-15 and CV-17 now, since CV-03 and CV-04 already provide most of the groundwork. Add CV-18 after M2 if the schedule allows. Every add-on follows the AI_CONTEXT.md definition of done: implementation, tests, error handling, docs and a reproducible verification command.
+CV-14 through CV-18 have core and app or CLI implementations. See the status table for remaining rollout work. Every add-on follows the AI_CONTEXT.md definition of done: implementation, tests, error handling, docs and a reproducible verification command.
 
 ### High impact, low effort
 
@@ -152,7 +152,7 @@ Chunks are encrypted on the device, so Supabase only ever stores ciphertext. Con
 
 #### CV-16 Delta sync stats (Developer 1 counters, Developer 2 UI) — add-on #3
 
-Only new chunks get uploaded, so the UI can show something like "3.2 MB changed, 48 KB uploaded". This makes the dedup work visible.
+The sync screen shows logical changes, new and reused whole-file content and actual uploaded bytes. Snapshots measure reuse at chunk granularity.
 - **Core:** the snapshot and sync paths report logical bytes changed, new chunk bytes, reused chunk bytes and uploaded bytes. Expose this through a JSON field on snapshot and sync results (additive ABI change).
 - **App:** a per-sync summary chip plus totals on the sync screen.
 
@@ -167,8 +167,8 @@ A small command-line tool linked against the same C ABI as Flutter. It's useful 
 
 #### CV-18 Auto-capture with a file watcher (Developer 1) — add-on #5, after M2
 
-Snapshot automatically on save, like Time Machine for a folder. This turns the product from manual version control into a safety net that just runs.
-- **Watchers:** use efsw, or native watchers (ReadDirectoryChangesW on Windows, FSEvents on macOS, inotify on Linux and Android) behind an `IWorkspaceWatcher` interface with a fake for tests.
+The app records external saves as ordinary operations when the user opts in for a folder.
+- **Watchers:** the current portable implementation polls through `IWorkspaceWatcher`. Native event backends remain optional future optimizations.
 - **Behaviour:** debounce and coalesce bursts, write ignore rules (temp and swap files, `.chronovault`), and limit watching to the selected workspace root. It must never watch the whole device.
 - **Resilience:** pause and resume, battery and size limits on mobile, and a periodic rescan as a fallback, since iOS has no background watching.
 - **Records:** captured changes become ordinary operations, so undo, history and sync work unchanged.

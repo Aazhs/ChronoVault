@@ -426,6 +426,102 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Unlink this folder? Local history and the saved key stay on this device.'**
   String get keyStopPrompt;
+
+  /// No description provided for @captureTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Record external saves'**
+  String get captureTitle;
+
+  /// No description provided for @captureHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Track creates, edits and deletions in this folder. Temporary files, editor backups and the private state folder are ignored. Captured changes can sync to linked devices.'**
+  String get captureHint;
+
+  /// No description provided for @captureUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Open an unlocked workspace with a supported native core to record external saves.'**
+  String get captureUnavailable;
+
+  /// No description provided for @capturePause.
+  ///
+  /// In en, this message translates to:
+  /// **'Pause capture'**
+  String get capturePause;
+
+  /// No description provided for @captureResume.
+  ///
+  /// In en, this message translates to:
+  /// **'Resume capture'**
+  String get captureResume;
+
+  /// No description provided for @capturePaused.
+  ///
+  /// In en, this message translates to:
+  /// **'Capture paused'**
+  String get capturePaused;
+
+  /// No description provided for @captureFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t update capture. Check folder access and try again.'**
+  String get captureFailed;
+
+  /// No description provided for @captureRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry'**
+  String get captureRetry;
+
+  /// No description provided for @captureStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'{captured} recorded · {pending} pending · {skipped} skipped · {errors} errors'**
+  String captureStatus(int captured, int pending, int skipped, int errors);
+
+  /// No description provided for @deltaSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'{changed} changed · {uploaded} uploaded'**
+  String deltaSummary(String changed, String uploaded);
+
+  /// No description provided for @deltaBreakdown.
+  ///
+  /// In en, this message translates to:
+  /// **'{fresh} new · {reused} reused'**
+  String deltaBreakdown(String fresh, String reused);
+
+  /// No description provided for @deltaSession.
+  ///
+  /// In en, this message translates to:
+  /// **'This session · {changed} changed · {fresh} new · {reused} reused'**
+  String deltaSession(String changed, String fresh, String reused);
+
+  /// No description provided for @deltaIncoming.
+  ///
+  /// In en, this message translates to:
+  /// **'Received changes · {changed} changed · {fresh} new · {reused} reused'**
+  String deltaIncoming(String changed, String fresh, String reused);
+
+  /// No description provided for @deltaUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Blob sizes unavailable for {count} references.'**
+  String deltaUnknown(int count);
+
+  /// No description provided for @deltaTransfers.
+  ///
+  /// In en, this message translates to:
+  /// **'Session transfers · {uploaded} uploaded · {downloaded} downloaded'**
+  String deltaTransfers(String uploaded, String downloaded);
+
+  /// No description provided for @deltaSnapshot.
+  ///
+  /// In en, this message translates to:
+  /// **'{changed} changed · {fresh} new · {reused} reused'**
+  String deltaSnapshot(String changed, String fresh, String reused);
 }
 
 class _AppLocalizationsDelegate

@@ -50,6 +50,15 @@ class SyncReport {
   int bytesDownloaded = 0;
   int filesUpdated = 0;
 
+  /// Separate the acknowledged changes from pull-side batch estimates.
+  /// Null means the loaded core does not expose counters.
+  DeltaStats? deltaStats;
+  DeltaStats? importedStats;
+
+  int get unavailableBlobs =>
+      (deltaStats?.unavailableBlobs ?? 0) +
+      (importedStats?.unavailableBlobs ?? 0);
+
   /// Files that differ from the synced history because they have local,
   /// unrecorded edits (left untouched) or their content is not uploaded yet.
   final List<String> needsAttention = [];
@@ -124,7 +133,7 @@ class SyncEngine {
     List<Operation> ops,
     SyncReport report,
     CancelToken? cancel, {
-    required bool upload,
+    Map<String, int>? uploads,
   }) async {
     for (final hash in _references(ops)) {
       cancel?.throwIfCancelled();
@@ -132,12 +141,13 @@ class SyncEngine {
       if (info.address != cipher.address(hash)) {
         throw const CoreException(CoreErrorCode.cryptoError);
       }
-      if (upload) {
+      if (uploads != null) {
         if (!info.present || await cloud.hasBlob(ws, info.address)) continue;
         final encrypted = await native.exportBlob(hash);
         cancel?.throwIfCancelled();
         try {
-          await cloud.uploadBlob(ws, info.address, encrypted);
+          if (!await cloud.uploadBlob(ws, info.address, encrypted)) continue;
+          uploads[hash] = encrypted.length;
         } on CloudException catch (e) {
           if (e.code == '403') continue;
           rethrow;
@@ -171,8 +181,14 @@ class SyncEngine {
   // ---- push --------------------------------------------------------------------
 
   Future<void> _push(String ws, SyncReport report, CancelToken? cancel) async {
+    final service = core;
+    final deltas = service is DeltaSyncCore ? service : null;
+    final batchInfo = deltas != null
+        ? await deltas.syncPendingWithStats()
+        : SyncPendingBatch(await core.syncPending(), null);
+    if (batchInfo.deltaStats != null) report.deltaStats = const DeltaStats();
     final pending = [
-      for (final q in await core.syncPending())
+      for (final q in batchInfo.operations)
         if (q.state != QueueState.acked && q.operation.workspaceId == ws)
           q.operation,
     ]..sort((a, b) => a.lamport.compareTo(b.lamport));
@@ -185,7 +201,8 @@ class SyncEngine {
       await _operations.open(first.operations.first);
     }
     cancel?.throwIfCancelled();
-    if (uploadBlobs) await _uploadBlobs(ws, pending, report, cancel);
+    final uploads = <String, int>{};
+    if (uploadBlobs) await _uploadBlobs(ws, pending, report, cancel, uploads);
 
     for (var i = 0; i < pending.length; i += batchSize) {
       cancel?.throwIfCancelled();
@@ -197,7 +214,7 @@ class SyncEngine {
       cancel?.throwIfCancelled();
       final results = await cloud.pushOperations(encrypted);
       cancel?.throwIfCancelled();
-      final ack = <String>[];
+      final ack = <String>{};
       for (var j = 0; j < batch.length; j++) {
         final r = results[j];
         if (r.status == 'accepted') {
@@ -212,7 +229,42 @@ class SyncEngine {
           );
         }
       }
-      await core.syncAck(ack);
+      if (deltas == null || report.deltaStats == null) {
+        await core.syncAck(ack.toList());
+      } else if (ack.isNotEmpty) {
+        // Match successful writes to acknowledged changes. Consume a receipt
+        // once, even when a later batch references the same content.
+        final hashes = <String>{};
+        var storedBytes = 0;
+        for (final op in batch) {
+          final hash = op.afterHash;
+          if (hash == null ||
+              hash == op.beforeHash ||
+              !ack.contains(op.id) ||
+              op.kind == OperationKind.rename ||
+              op.kind == OperationKind.move) {
+            continue;
+          }
+          final bytes = uploads.remove(hash);
+          if (bytes != null) {
+            hashes.add(hash);
+            storedBytes += bytes;
+          }
+        }
+        final stats = await deltas.syncAckWithReceipts(ack.toList(), hashes);
+        // A plaintext local store has no knowledge of the app's CVB1 overhead.
+        report.deltaStats =
+            report.deltaStats! +
+            DeltaStats(
+              logicalBytesChanged: stats.logicalBytesChanged,
+              newChunkBytes: stats.newChunkBytes,
+              reusedChunkBytes: stats.reusedChunkBytes,
+              uploadedBytes: _encryptedCore == null
+                  ? storedBytes
+                  : stats.uploadedBytes,
+              unavailableBlobs: stats.unavailableBlobs,
+            );
+      }
       // Later operations depend on earlier ones; stop on the first rejection.
       if (report.rejected.isNotEmpty) break;
     }
@@ -223,10 +275,11 @@ class SyncEngine {
     List<Operation> ops,
     SyncReport report,
     CancelToken? cancel,
+    Map<String, int> uploads,
   ) async {
     final native = _encryptedCore;
     if (native != null) {
-      await _transferNative(native, ws, ops, report, cancel, upload: true);
+      await _transferNative(native, ws, ops, report, cancel, uploads: uploads);
       return;
     }
     // Content each operation leaves behind: after_hash, or for rename/move
@@ -259,7 +312,8 @@ class SyncEngine {
         if (await cloud.hasBlob(ws, address)) continue;
         final encrypted = await cipher.seal(bytes);
         cancel?.throwIfCancelled();
-        await cloud.uploadBlob(ws, address, encrypted);
+        if (!await cloud.uploadBlob(ws, address, encrypted)) continue;
+        uploads[hash] = encrypted.length;
         report.blobsUploaded++;
         report.bytesUploaded += encrypted.length;
       } on CloudException catch (e) {
@@ -317,14 +371,7 @@ class SyncEngine {
     // affected versions as already known.
     final native = _encryptedCore;
     if (native != null) {
-      await _transferNative(
-        native,
-        ws,
-        incoming,
-        report,
-        cancel,
-        upload: false,
-      );
+      await _transferNative(native, ws, incoming, report, cancel);
     } else {
       // Follow the first child of each head in server order, matching native
       // fast-forward selection. A competing branch may touch the same path.
@@ -360,6 +407,10 @@ class SyncEngine {
       cancel?.throwIfCancelled();
       final batch = pulled.sublist(i, (i + batchSize).clamp(0, pulled.length));
       final r = await core.syncImport(batch);
+      if (r.deltaStats case final stats?) {
+        report.importedStats =
+            (report.importedStats ?? const DeltaStats()) + stats;
+      }
       report.imported += r.imported;
       report.skipped += r.skipped;
       report.conflictBranches.addAll(r.conflictBranches);

@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/crash_reporting.dart';
 import '../../app/providers.dart';
 import '../../app/routes.dart';
+import '../../app/workspace_capture.dart';
+import '../../core/prefs/app_preferences.dart';
 import '../../cloud/cloud_providers.dart';
 import '../../core/factory/core_factory.dart';
 import '../../l10n/app_localizations.dart';
@@ -110,6 +112,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             enabled: ready,
             onTap: ready ? _verify : null,
           ),
+          const _CaptureSettings(),
           heading('Cloud'),
           if (user == null)
             ListTile(
@@ -167,6 +170,64 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _CaptureSettings extends ConsumerWidget {
+  const _CaptureSettings();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final capture = ref.watch(workspaceCaptureProvider);
+    final controller = ref.read(workspaceCaptureProvider.notifier);
+    final l10n = AppLocalizations.of(context);
+    final enabled = capture.preference != CapturePreference.off;
+    final paused = capture.preference == CapturePreference.paused;
+    final status = capture.status;
+    return Column(
+      children: [
+        SwitchListTile(
+          key: const Key('capture-toggle'),
+          title: Text(l10n.captureTitle),
+          subtitle: Text(
+            capture.available ? l10n.captureHint : l10n.captureUnavailable,
+          ),
+          value: enabled,
+          onChanged: capture.available
+              ? (value) => controller.setPreference(
+                  value ? CapturePreference.enabled : CapturePreference.off,
+                )
+              : null,
+        ),
+        if (capture.failed)
+          ListTile(
+            title: Text(l10n.captureFailed),
+            trailing: TextButton(
+              onPressed: controller.retry,
+              child: Text(l10n.captureRetry),
+            ),
+          )
+        else if (enabled && capture.available)
+          ListTile(
+            title: Text(
+              paused || status.paused
+                  ? l10n.capturePaused
+                  : l10n.captureStatus(
+                      status.captured,
+                      status.pending,
+                      status.skipped,
+                      status.errors,
+                    ),
+            ),
+            trailing: TextButton(
+              onPressed: () => controller.setPreference(
+                paused ? CapturePreference.enabled : CapturePreference.paused,
+              ),
+              child: Text(paused ? l10n.captureResume : l10n.capturePause),
+            ),
+          ),
+      ],
     );
   }
 }

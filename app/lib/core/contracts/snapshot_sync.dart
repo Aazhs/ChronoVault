@@ -2,6 +2,59 @@ import 'history.dart';
 import 'json_util.dart';
 import 'operation.dart';
 
+/// Per-call counters. A pending queue estimate must never be accumulated.
+class DeltaStats with JsonEquatable {
+  const DeltaStats({
+    this.logicalBytesChanged = 0,
+    this.newChunkBytes = 0,
+    this.reusedChunkBytes = 0,
+    this.uploadedBytes = 0,
+    this.unavailableBlobs = 0,
+  });
+
+  final int logicalBytesChanged;
+  final int newChunkBytes;
+  final int reusedChunkBytes;
+  final int uploadedBytes;
+  final int unavailableBlobs;
+
+  factory DeltaStats.fromJson(Json json) => DeltaStats(
+    logicalBytesChanged: requireField<int>(json, 'logical_bytes_changed'),
+    newChunkBytes: requireField<int>(json, 'new_chunk_bytes'),
+    reusedChunkBytes: requireField<int>(json, 'reused_chunk_bytes'),
+    uploadedBytes: requireField<int>(json, 'uploaded_bytes'),
+    unavailableBlobs: optionalField<int>(json, 'unavailable_blobs') ?? 0,
+  );
+
+  static DeltaStats? fromResult(Json json) {
+    final stats = optionalField<Json>(json, 'delta_stats');
+    return stats == null ? null : DeltaStats.fromJson(stats);
+  }
+
+  DeltaStats operator +(DeltaStats other) => DeltaStats(
+    logicalBytesChanged: logicalBytesChanged + other.logicalBytesChanged,
+    newChunkBytes: newChunkBytes + other.newChunkBytes,
+    reusedChunkBytes: reusedChunkBytes + other.reusedChunkBytes,
+    uploadedBytes: uploadedBytes + other.uploadedBytes,
+    unavailableBlobs: unavailableBlobs + other.unavailableBlobs,
+  );
+
+  @override
+  Json toJson() => {
+    'logical_bytes_changed': logicalBytesChanged,
+    'new_chunk_bytes': newChunkBytes,
+    'reused_chunk_bytes': reusedChunkBytes,
+    'uploaded_bytes': uploadedBytes,
+    'unavailable_blobs': unavailableBlobs,
+  };
+}
+
+class SyncPendingBatch {
+  const SyncPendingBatch(this.operations, this.deltaStats);
+  final List<QueuedOperation> operations;
+  final DeltaStats? deltaStats;
+}
+
 class ManifestChunk with JsonEquatable {
   const ManifestChunk({
     required this.hash,
@@ -62,6 +115,7 @@ class SnapshotManifest with JsonEquatable {
     required this.entries,
     required this.totalSize,
     required this.manifestHash,
+    this.deltaStats,
     this.versionId,
   });
 
@@ -72,6 +126,7 @@ class SnapshotManifest with JsonEquatable {
     createdAt: parseTimestamp(json['created_at'], 'created_at'),
     entries: parseList(json['entries'], ManifestEntry.fromJson, 'entries'),
     totalSize: requireField<int>(json, 'total_size'),
+    deltaStats: DeltaStats.fromResult(json),
     manifestHash: requireField<String>(json, 'manifest_hash'),
   );
 
@@ -84,6 +139,7 @@ class SnapshotManifest with JsonEquatable {
   final List<ManifestEntry> entries;
   final int totalSize;
   final String manifestHash;
+  final DeltaStats? deltaStats;
 
   @override
   Json toJson() => compact({
@@ -94,6 +150,7 @@ class SnapshotManifest with JsonEquatable {
     'entries': entries.map((e) => e.toJson()).toList(),
     'total_size': totalSize,
     'manifest_hash': manifestHash,
+    if (deltaStats != null) 'delta_stats': deltaStats!.toJson(),
   });
 }
 
@@ -158,9 +215,11 @@ class ImportResult with JsonEquatable {
     required this.imported,
     required this.skipped,
     this.conflictBranches = const [],
+    this.deltaStats,
   });
 
   factory ImportResult.fromJson(Json json) => ImportResult(
+    deltaStats: DeltaStats.fromResult(json),
     imported: requireField<int>(json, 'imported'),
     skipped: requireField<int>(json, 'skipped'),
     conflictBranches: parseList(
@@ -173,10 +232,12 @@ class ImportResult with JsonEquatable {
   final int imported;
   final int skipped;
   final List<Branch> conflictBranches;
+  final DeltaStats? deltaStats;
 
   @override
   Json toJson() => {
     'imported': imported,
+    if (deltaStats != null) 'delta_stats': deltaStats!.toJson(),
     'skipped': skipped,
     'conflict_branches': conflictBranches.map((b) => b.toJson()).toList(),
   };

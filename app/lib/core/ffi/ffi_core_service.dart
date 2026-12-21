@@ -24,7 +24,8 @@ import 'native_bindings.dart';
 /// (`cv_cancel_token_cancel` is thread-safe) and passed to the worker by
 /// address. Progress callbacks fire on the worker thread through an
 /// isolate-local [NativeCallable] and are forwarded as messages.
-class FfiCoreService implements EncryptedWorkspaceCore {
+class FfiCoreService
+    implements EncryptedWorkspaceCore, DeltaSyncCore, CaptureCore {
   FfiCoreService({this.libraryPath});
 
   /// Explicit path to libchronovault (tests); null uses the code asset.
@@ -250,6 +251,7 @@ class FfiCoreService implements EncryptedWorkspaceCore {
         key,
       ]),
     );
+    _lastCaptured = 0;
     _open = true;
     _encrypted = key != null;
     _workspaceRoot = info.workspaceRoot;
@@ -438,10 +440,31 @@ class FfiCoreService implements EncryptedWorkspaceCore {
   }
 
   @override
-  Future<List<QueuedOperation>> syncPending() async {
+  Future<SyncPendingBatch> syncPendingWithStats() async {
     _requireOpen();
     final json = await _callJson('sync_pending', const []);
-    return parseList(json['pending'], QueuedOperation.fromJson, 'pending');
+    return SyncPendingBatch(
+      parseList(json['pending'], QueuedOperation.fromJson, 'pending'),
+      DeltaStats.fromResult(json),
+    );
+  }
+
+  @override
+  Future<List<QueuedOperation>> syncPending() async =>
+      (await syncPendingWithStats()).operations;
+
+  @override
+  Future<DeltaStats> syncAckWithReceipts(
+    List<String> ids,
+    Set<String> uploadedHashes,
+  ) async {
+    _requireOpen();
+    if (ids.isEmpty) return const DeltaStats();
+    final result = await _callJson('sync_ack', [
+      jsonEncode({'ids': ids, 'uploaded_hashes': uploadedHashes.toList()}),
+    ]);
+    _emit('sync_ack');
+    return DeltaStats.fromResult(result) ?? const DeltaStats();
   }
 
   @override
@@ -463,6 +486,39 @@ class FfiCoreService implements EncryptedWorkspaceCore {
     _emit('sync_import');
     return r;
   }
+
+  int _lastCaptured = 0;
+
+  @override
+  bool get supportsCapture => loadBindings().hasCapture;
+
+  Future<CaptureStatus> _capture(
+    String action, [
+    CaptureOptions? options,
+  ]) async {
+    _requireOpen();
+    if (!supportsCapture) throw const CoreException(CoreErrorCode.unsupported);
+    final json = await _callJson(action, [
+      if (options != null) jsonEncode(options.toJson()),
+    ]);
+    final result = CaptureStatus.fromJson(json);
+    if (options != null) _lastCaptured = 0;
+    if (_open && result.captured > _lastCaptured) _emit('capture');
+    _lastCaptured = result.captured;
+    return result;
+  }
+
+  @override
+  Future<CaptureStatus> captureStart(CaptureOptions options) =>
+      _capture('capture_start', options);
+  @override
+  Future<CaptureStatus> captureStatus() => _capture('capture_status');
+  @override
+  Future<CaptureStatus> capturePause() => _capture('capture_pause');
+  @override
+  Future<CaptureStatus> captureResume() => _capture('capture_resume');
+  @override
+  Future<CaptureStatus> captureStop() => _capture('capture_stop');
 
   // ---- host-side file access -------------------------------------------------
 
@@ -659,6 +715,16 @@ void _workerMain(List<Object?> init) {
           status = b.blobExport(engine, str(args[0]), out);
         case 'blob_import':
           status = b.blobImport(engine, str(args[0]), str(args[1]), out);
+        case 'capture_start':
+          status = b.captureStart(engine, str(args[0]), out);
+        case 'capture_status':
+          status = b.captureStatus(engine, out);
+        case 'capture_pause':
+          status = b.capturePause(engine, out);
+        case 'capture_resume':
+          status = b.captureResume(engine, out);
+        case 'capture_stop':
+          status = b.captureStop(engine, out);
         case 'sync_pending':
           status = b.syncPending(engine, out);
         case 'sync_ack':

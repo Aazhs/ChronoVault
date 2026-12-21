@@ -191,6 +191,12 @@ class NativeBindings {
   final EngineOut redo;
   final EngineOut stackState;
   final EngineOut history;
+  bool get hasCapture => library.providesSymbol('cv_capture_start');
+  late final captureStart = _engineStrOut(library, 'cv_capture_start');
+  late final captureStatus = _engineOut(library, 'cv_capture_status');
+  late final capturePause = _engineOut(library, 'cv_capture_pause');
+  late final captureResume = _engineOut(library, 'cv_capture_resume');
+  late final captureStop = _engineOut(library, 'cv_capture_stop');
   final EngineOut syncPending;
   final EngineOut verify;
   final EngineStrOut execute;

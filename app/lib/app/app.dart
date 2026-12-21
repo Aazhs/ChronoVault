@@ -6,12 +6,16 @@ import '../features/common/core_ui.dart';
 import 'providers.dart';
 import 'router.dart';
 import 'theme.dart';
+import 'workspace_capture.dart';
 
 class ChronoVaultApp extends ConsumerWidget {
   const ChronoVaultApp({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // Keep the session active across route changes without rebuilding the app
+    // on every watcher status update.
+    ref.listen(workspaceCaptureProvider, (_, _) {});
     return MaterialApp.router(
       onGenerateTitle: (context) => AppLocalizations.of(context).appTitle,
       theme: buildTheme(Brightness.light),

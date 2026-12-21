@@ -247,7 +247,7 @@ class SupabaseCloudRepository implements CloudRepository {
   });
 
   @override
-  Future<void> uploadBlob(
+  Future<bool> uploadBlob(
     String workspaceId,
     String address,
     Uint8List ciphertext,
@@ -263,9 +263,10 @@ class SupabaseCloudRepository implements CloudRepository {
               contentType: 'application/octet-stream',
             ),
           );
+      return true;
     } on StorageException catch (e) {
       // Content-addressed: an existing object already holds these bytes.
-      if (e.statusCode == '409' || e.message.contains('exists')) return;
+      if (e.statusCode == '409' || e.message.contains('exists')) return false;
       rethrow;
     }
   });

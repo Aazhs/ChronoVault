@@ -64,6 +64,16 @@ Encrypted native stores use the [ABI v1 blob transfer API](core/workspace.md#blo
 
 Local-first folders already have a plaintext state directory when linked. The core rejects in-place mode changes. These stores, older libraries and mock cores use the Dart CVB1 adapter to protect content in transit and in cloud storage. The adapter reads only current working-tree content matching history. Superseded content may be missing if a file changed before the first upload. Restoring an old remote version still needs that revision in the local core store.
 
+## Sync byte accounting (CV-16)
+
+**Sync → Last sync** shows logical changes, new and reused content and confirmed upload sizes. Session totals accumulate completed rounds for the current sync controller. Incoming estimates appear separately. References with unavailable sizes are flagged and contribute zero. Snapshots report changed bytes and chunk reuse against the preceding snapshot. Operation sync counts whole files. The two sets of counters have different scopes.
+
+The host keeps a receipt only when storage confirms a new immutable object. Existing objects and races lost to another uploader produce no receipt. For each batch, `SyncEngine` sends local `cv_sync_ack` the accepted or duplicate operation IDs and the corresponding successfully uploaded plaintext hashes. Each receipt is consumed at most once across batches. An empty receipt list tells the core that no new uploads were needed. The cloud sees only keyed addresses. Rejected operations remain queued.
+
+The UI counts stored CVB1 bytes, including the 60-byte envelope. For plaintext local stores the Dart adapter supplies the ciphertext size. Transfer totals include actual storage writes even if an operation was subsequently rejected. The acknowledged change summary excludes those rejected operations. Pending queue queries are estimates and never increment totals. Cores without `delta_stats` retain the original acknowledgement and transfer counters.
+
+See [native counter semantics](core/sync.md#delta-statistics-cv-16). Run `flutter test test/cloud/sync_engine_test.dart test/core/ffi_core_service_test.dart test/features/screens_test.dart` from `app/` to verify receipts and display.
+
 ## Encrypted sync and recovery (CV-15)
 
 1. Choose **Sync → Start syncing** to link a folder. Only a new cloud workspace provisions a random 256-bit secret. The app verifies the secure-storage write before creating the cloud workspace. Each device stores its copy in `flutter_secure_storage` under a separate member and workspace slot. Keep local files and core state on trusted storage. Locking sync closes an encrypted native store. Its history is available again after unlocking. Working-tree files remain readable on disk.

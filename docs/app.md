@@ -61,6 +61,26 @@ The shell (`lib/app/shell/`) shows a `NavigationRail` at widths >= 840 dp and a 
 
 All pages listed above are implemented. Shared building blocks live in `features/common/core_ui.dart`: `AsyncBody`, error and empty states, `runCoreAction` (which maps `CoreException` to snackbars and keeps cancellation silent), `runWithProgress` (a modal dialog showing native progress events with a Cancel button), `UndoRedoButtons`, and the app-wide `CoreShortcuts` (Cmd/Ctrl+Z, Cmd/Ctrl+Shift+Z, Ctrl+Y). Cloud and AI review are described in [cloud.md](cloud.md).
 
+## External file capture (CV-18)
+
+Choose **Settings → Workspace → Record external saves** to capture external creates, edits and deletions for the selected folder. Capture starts off for each folder. The setting and a manual pause are saved locally per folder. **Pause capture** keeps the worker and its pending paths. **Resume capture** requests a rescan. Switching off stops the worker and drops pending events. A later start cannot infer deletions that occurred while stopped. Captured saves become ordinary undoable operations and follow the usual cloud sync settings.
+
+`workspaceCaptureProvider` in `lib/app/workspace_capture.dart` owns one controller per open workspace session. The app listens across route changes. A locked encrypted store waits for unlock. Changing folders, closing the store or disposing the app tears down the listener and polling timer. The native engine joins the worker on close. Unsupported libraries and the demo core leave the control disabled.
+
+The [native watcher](core/capture.md) enforces scope, symlink checks, debounce and exclusions for app state, temporary files, swap files and editor backups. These exclusions also cover the app's `.cv-sync.tmp` files. It periodically rescans the tree. The Flutter controller polls status off the UI thread and emits a core change event when the recorded count grows, refreshing history, files, stacks and the sync queue.
+
+| Budget | Desktop | Android and iOS |
+|---|---|---|
+| Poll interval | 1 s | 3 s |
+| Debounce | 500 ms | 1 s |
+| Full rescan | 60 s | 120 s |
+| Maximum file size | 32 MiB | 8 MiB |
+| Maximum files per poll | 64 | 16 |
+
+The app pauses capture while hidden or suspended and resumes on return unless manually paused. On mobile, losing focus also pauses capture. Desktop capture continues while a different editor has focus. No background service runs while the OS suspends the app.
+
+Run `flutter test test/features/workspace_capture_test.dart test/core/ffi_core_service_test.dart` from `app/` for controller and native watcher coverage.
+
 ## CoreService and the C ABI
 
 `lib/core/core_service.dart` mirrors `core/include/chronovault/chronovault_c.h` 1:1, async and Dart-typed. Every method throws `CoreException` (code enum `CoreErrorCode`, numeric values equal `CV_ERR_*`, string names equal `ErrorResponse.error.code`; `userMessage` gives the English UX text from `contracts/error_codes.md`).
@@ -78,6 +98,8 @@ All pages listed above are implemented. Shared building blocks live in `features
 | `restore(versionId, {path, cancel, onProgress})` | `cv_restore` | `Operation` (path null = whole workspace) |
 | `snapshot({cancel, onProgress})` | `cv_snapshot` | `SnapshotManifest` |
 | `syncPending()` / `syncAck(ids)` / `syncImport(ops)` | `cv_sync_*` | `List<QueuedOperation>` / void / `ImportResult` |
+| `DeltaSyncCore.syncPendingWithStats()` / `syncAckWithReceipts(ids, hashes)` | `cv_sync_pending` / `cv_sync_ack` | `SyncPendingBatch` / `DeltaStats` |
+| `CaptureCore` start, status, pause, resume and stop | `cv_capture_*` | `CaptureStatus` |
 | `CancelToken` | `cv_cancel_token_*` | |
 | `ProgressCallback(ProgressEvent{phase, done, total})` | `cv_progress_fn` | |
 | `events` stream: `CoreStateChanged(revision, reason)`, `CoreProgress` | (host-side) | |

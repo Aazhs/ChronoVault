@@ -58,7 +58,7 @@ class SyncPage extends ConsumerWidget {
             if (sync.phase != SyncPhase.locked) _StatusCard(state: sync),
             if (sync.unreadConflicts.isNotEmpty) _ConflictCard(state: sync),
             if (sync.lastReport != null)
-              _ReportCard(report: sync.lastReport!, state: sync),
+              SyncReportCard(report: sync.lastReport!, state: sync),
             _MembersCard(workspaceId: linked),
           ],
           const Divider(),
@@ -280,13 +280,16 @@ class _ConflictCard extends ConsumerWidget {
   );
 }
 
-class _ReportCard extends StatelessWidget {
-  const _ReportCard({required this.report, required this.state});
+/// Last-round counters and session totals use confirmed uploads only.
+class SyncReportCard extends StatelessWidget {
+  const SyncReportCard({super.key, required this.report, required this.state});
   final SyncReport report;
   final SyncState state;
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final total = state.totalDelta;
     Widget chip(IconData icon, String text) => Chip(
       avatar: Icon(icon, size: 16),
       label: Text(text),
@@ -312,6 +315,22 @@ class _ReportCard extends StatelessWidget {
                   '${formatBytes(report.bytesUploaded)} up · '
                   '${formatBytes(report.bytesDownloaded)} down',
                 ),
+                if (report.deltaStats case final stats?) ...[
+                  chip(
+                    Icons.data_saver_on,
+                    l10n.deltaSummary(
+                      formatBytes(stats.logicalBytesChanged),
+                      formatBytes(stats.uploadedBytes),
+                    ),
+                  ),
+                  chip(
+                    Icons.recycling,
+                    l10n.deltaBreakdown(
+                      formatBytes(stats.newChunkBytes),
+                      formatBytes(stats.reusedChunkBytes),
+                    ),
+                  ),
+                ],
                 if (report.filesUpdated > 0)
                   chip(
                     Icons.description,
@@ -325,10 +344,30 @@ class _ReportCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 8),
+            if (report.importedStats case final incoming?
+                when report.imported > 0)
+              Text(
+                l10n.deltaIncoming(
+                  formatBytes(incoming.logicalBytesChanged),
+                  formatBytes(incoming.newChunkBytes),
+                  formatBytes(incoming.reusedChunkBytes),
+                ),
+              ),
+            if (report.deltaStats != null)
+              Text(
+                l10n.deltaSession(
+                  formatBytes(total.logicalBytesChanged),
+                  formatBytes(total.newChunkBytes),
+                  formatBytes(total.reusedChunkBytes),
+                ),
+              ),
+            if (report.unavailableBlobs > 0)
+              Text(l10n.deltaUnknown(report.unavailableBlobs)),
             Text(
-              'This session: ${formatBytes(state.totalUploadedBytes)} uploaded, '
-              '${formatBytes(state.totalDownloadedBytes)} downloaded. Only '
-              'content the server does not have yet is uploaded.',
+              l10n.deltaTransfers(
+                formatBytes(state.totalUploadedBytes),
+                formatBytes(state.totalDownloadedBytes),
+              ),
               style: Theme.of(context).textTheme.bodySmall,
             ),
             if (report.needsAttention.isNotEmpty) ...[

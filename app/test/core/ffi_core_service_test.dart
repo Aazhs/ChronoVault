@@ -168,6 +168,12 @@ void main() {
     final manifest = await s.snapshot(onProgress: events.add);
     expect(manifest.entries.length, 5);
     expect(manifest.manifestHash, startsWith('sha256:'));
+    expect(manifest.deltaStats!.logicalBytesChanged, manifest.totalSize);
+    final second = await s.snapshot();
+    expect(second.deltaStats!.logicalBytesChanged, 0);
+    expect(second.deltaStats!.reusedChunkBytes, manifest.totalSize);
+    expect(second.deltaStats!.uploadedBytes, 0);
+    expect(SnapshotManifest.fromJson(second.toJson()), second);
 
     final cancel = CancelToken()..cancel();
     await expectLater(
@@ -184,9 +190,14 @@ void main() {
     await a.execute(OperationRequest.create('shared.txt', 'hi\n'));
     final pending = await a.syncPending();
     expect(pending.single.operation.path, 'shared.txt');
+    final estimate = await a.syncPendingWithStats();
+    expect(estimate.deltaStats!.logicalBytesChanged, 3);
+    expect(estimate.deltaStats!.uploadedBytes, 0);
 
     final result = await b.syncImport([for (final q in pending) q.operation]);
     expect(result.imported, 1);
+    expect(result.deltaStats!.unavailableBlobs, 1);
+    expect(result.deltaStats!.logicalBytesChanged, 0);
     final hb = await b.history();
     expect(hb.versions.length, 2);
 
@@ -198,6 +209,100 @@ void main() {
     final again = await b.syncImport([pending.single.operation]);
     expect(again.imported, 0);
   });
+
+  test(
+    'receipts count a hash once and repeated acknowledgements cost zero',
+    () async {
+      final (s, _) = await openService('receipts');
+      final a = await s.execute(OperationRequest.create('a', 'abc'));
+      final b = await s.execute(OperationRequest.create('b', 'abc'));
+      final ids = [a.operation.id, b.operation.id];
+      final hashes = {a.operation.afterHash!};
+      expect(
+        await s.syncAckWithReceipts(ids, hashes),
+        const DeltaStats(
+          logicalBytesChanged: 6,
+          newChunkBytes: 3,
+          reusedChunkBytes: 3,
+          uploadedBytes: 3,
+        ),
+      );
+      expect(await s.syncAckWithReceipts(ids, hashes), const DeltaStats());
+    },
+  );
+
+  test(
+    'capture records external saves, ignores scratch files and resumes safely',
+    () async {
+      final (s, info) = await openService('watch');
+      final changes = <String>[];
+      final sub = s.events
+          .where((e) => e is CoreStateChanged)
+          .listen((e) => changes.add((e as CoreStateChanged).reason));
+      addTearDown(sub.cancel);
+      expect(s.supportsCapture, isTrue);
+      expect((await s.captureStatus()).running, isFalse);
+      const options = CaptureOptions(
+        pollIntervalMs: 20,
+        debounceMs: 40,
+        rescanIntervalMs: 200,
+        maxFileBytes: 128,
+      );
+      await s.captureStart(options);
+      expect((await s.capturePause()).paused, isTrue);
+      void save(String name, String text) {
+        final file = File(p.join(info.workspaceRoot, name));
+        file.parent.createSync(recursive: true);
+        file.writeAsStringSync(text);
+      }
+
+      for (final name in [
+        '.chronovault/state',
+        'editor.swp',
+        'save.TMP',
+        'backup~',
+        '.cvtmp-sync',
+        'x.part',
+      ]) {
+        save(name, 'ignored');
+      }
+      save('too-large', 'x' * 129);
+      save('tracked.txt', 'first');
+      save('tracked.txt', 'final');
+      expect(await s.syncPending(), isEmpty);
+      expect((await s.captureResume()).paused, isFalse);
+      Future<void> waitFor(int count) async {
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (DateTime.now().isBefore(deadline)) {
+          if ((await s.captureStatus()).captured >= count) return;
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
+        fail('Timed out waiting for $count captured operations');
+      }
+
+      await waitFor(1);
+      expect((await s.syncPending()).single.operation.path, 'tracked.txt');
+      expect(changes, contains('capture'));
+      expect(await text(s, 'tracked.txt'), 'final');
+      await s.capturePause();
+      save('tracked.txt', 'second');
+      await s.captureResume();
+      await waitFor(2);
+      final stopped = await s.captureStop();
+      expect(stopped.running, isFalse);
+      expect(stopped.captured, 2);
+      await s.undo();
+      expect(await text(s, 'tracked.txt'), 'final');
+      await s.captureStart(options);
+      await s.close();
+      await s.open(
+        workspaceRoot: info.workspaceRoot,
+        stateDir: info.stateDir,
+        deviceId: info.deviceId,
+      );
+      expect((await s.captureStatus()).running, isFalse);
+    },
+  );
 
   test('divergent edits become a conflict branch', () async {
     final (a, infoA) = await openService('a');

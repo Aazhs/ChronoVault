@@ -65,5 +65,113 @@
   "keyInvalid": "Couldn’t verify or save the key. Check the workspace, recovery key and connection.",
   "keyUnavailable": "Couldn’t access secure storage. Unlock this device and try again.",
   "keyStop": "Stop syncing",
-  "keyStopPrompt": "Unlink this folder? Local history and the saved key stay on this device."
+  "keyStopPrompt": "Unlink this folder? Local history and the saved key stay on this device.",
+  "captureTitle": "Record external saves",
+  "captureHint": "Track creates, edits and deletions in this folder. Temporary files, editor backups and the private state folder are ignored. Captured changes can sync to linked devices.",
+  "captureUnavailable": "Open an unlocked workspace with a supported native core to record external saves.",
+  "capturePause": "Pause capture",
+  "captureResume": "Resume capture",
+  "capturePaused": "Capture paused",
+  "captureFailed": "Couldn’t update capture. Check folder access and try again.",
+  "captureRetry": "Retry",
+  "captureStatus": "{captured} recorded · {pending} pending · {skipped} skipped · {errors} errors",
+  "deltaSummary": "{changed} changed · {uploaded} uploaded",
+  "deltaBreakdown": "{fresh} new · {reused} reused",
+  "deltaSession": "This session · {changed} changed · {fresh} new · {reused} reused",
+  "deltaIncoming": "Received changes · {changed} changed · {fresh} new · {reused} reused",
+  "deltaUnknown": "Blob sizes unavailable for {count} references.",
+  "@captureStatus": {
+    "placeholders": {
+      "captured": {
+        "type": "int"
+      },
+      "pending": {
+        "type": "int"
+      },
+      "skipped": {
+        "type": "int"
+      },
+      "errors": {
+        "type": "int"
+      }
+    }
+  },
+  "@deltaSummary": {
+    "placeholders": {
+      "changed": {
+        "type": "String"
+      },
+      "uploaded": {
+        "type": "String"
+      }
+    }
+  },
+  "@deltaBreakdown": {
+    "placeholders": {
+      "fresh": {
+        "type": "String"
+      },
+      "reused": {
+        "type": "String"
+      }
+    }
+  },
+  "@deltaSession": {
+    "placeholders": {
+      "changed": {
+        "type": "String"
+      },
+      "fresh": {
+        "type": "String"
+      },
+      "reused": {
+        "type": "String"
+      }
+    }
+  },
+  "@deltaIncoming": {
+    "placeholders": {
+      "changed": {
+        "type": "String"
+      },
+      "fresh": {
+        "type": "String"
+      },
+      "reused": {
+        "type": "String"
+      }
+    }
+  },
+  "@deltaUnknown": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "deltaTransfers": "Session transfers · {uploaded} uploaded · {downloaded} downloaded",
+  "@deltaTransfers": {
+    "placeholders": {
+      "uploaded": {
+        "type": "String"
+      },
+      "downloaded": {
+        "type": "String"
+      }
+    }
+  },
+  "deltaSnapshot": "{changed} changed · {fresh} new · {reused} reused",
+  "@deltaSnapshot": {
+    "placeholders": {
+      "changed": {
+        "type": "String"
+      },
+      "fresh": {
+        "type": "String"
+      },
+      "reused": {
+        "type": "String"
+      }
+    }
+  }
 }

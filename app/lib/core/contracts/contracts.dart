@@ -1,6 +1,7 @@
 /// Dart mirror of contracts/operation.schema.json and contracts/error_codes.md.
 library;
 
+export 'capture.dart';
 export 'compare.dart';
 export 'errors.dart';
 export 'history.dart';
