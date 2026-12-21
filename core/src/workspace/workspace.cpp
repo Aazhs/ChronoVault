@@ -719,6 +719,7 @@ Result<std::string> Workspace::checkout(const std::string& version_id_in, const 
         if (auto it = (*current)->find(p); it != (*current)->end()) recorded = it->second;
         ctx.report("scan", ++done, total);
         if (*actual == want) continue;          // already as wanted
+        if (want == recorded) continue;         // same in both versions: leave it (keeps local edits, like git)
         if (*actual != recorded) {              // unrecorded local change: never overwrite it
             dirty.push_back(p);
             continue;

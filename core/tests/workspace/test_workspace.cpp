@@ -348,6 +348,19 @@ CV_TEST(checkout_refuses_to_overwrite_unrecorded_changes) {
     CV_CHECK_EQ(a.file("a.txt"), std::string("untracked newcomer"));
 }
 
+CV_TEST(checkout_carries_local_edits_to_files_it_does_not_change) {
+    Device a;
+    CV_REQUIRE(a.open().ok());
+    CV_REQUIRE(a.ws->execute(req(OperationKind::create, "shared.txt", "same")).ok());
+    auto v1 = a.ws->execute(req(OperationKind::create, "a.txt", "one"));
+    CV_REQUIRE(v1.ok());
+    CV_REQUIRE(a.ws->execute(req(OperationKind::edit, "a.txt", "two")).ok());
+    write_file(a.root() / "shared.txt", "local work in progress");
+    CV_REQUIRE(a.ws->checkout(v1->version_id).ok());
+    CV_CHECK_EQ(a.file("a.txt"), std::string("one"));
+    CV_CHECK_EQ(a.file("shared.txt"), std::string("local work in progress"));
+}
+
 CV_TEST(checkout_cancelled_during_writes_rolls_back) {
     Device a;
     CV_REQUIRE(a.open().ok());
