@@ -8,7 +8,7 @@
 //   3. otherwise asks Gemini for structured JSON, validates it and caches it.
 // The Gemini key lives only in the function's secrets. Output is advisory and
 // never modifies files. Errors return {status:"failed"} with a reason.
-import { createClient } from "jsr:@supabase/supabase-js@2";
+import { createClient } from "npm:@supabase/supabase-js@2";
 import {
   buildPrompt,
   parseModelOutput,
@@ -19,7 +19,15 @@ import {
 } from "./review.ts";
 
 const PROVIDER = "google-gemini";
-const MODEL = Deno.env.get("GEMINI_MODEL") ?? "gemini-2.5-flash";
+const MODEL = Deno.env.get("GEMINI_MODEL") ?? "gemini-3.5-flash";
+const FALLBACK_MODEL = Deno.env.get("GEMINI_FALLBACK_MODEL") ?? "gemini-3.5-flash-lite";
+const RETRYABLE = new Set([429, 500, 502, 503, 504]);
+
+class ProviderError extends Error {
+  constructor(message: string, readonly retryable: boolean) {
+    super(message);
+  }
+}
 const MAX_BODY_BYTES = 256 * 1024;
 
 const cors = {
@@ -39,10 +47,28 @@ function failed(message: string, status = 200): Response {
   return json({ status: "failed", error: message, provider: PROVIDER, model: MODEL, prompt_version: PROMPT_VERSION }, status);
 }
 
-async function callGemini(prompt: string, apiKey: string) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
+/** Tries the primary model (with retries), then the fallback model. */
+async function reviewWithGemini(prompt: string, apiKey: string) {
+  let last: Error = new Error("No model available");
+  for (const model of [MODEL, FALLBACK_MODEL]) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return { model, result: await callGemini(model, prompt, apiKey) };
+      } catch (e) {
+        last = e as Error;
+        const retryable = e instanceof ProviderError ? e.retryable : e instanceof DOMException;
+        if (!retryable) break;
+        await new Promise((r) => setTimeout(r, 800 * 2 ** attempt));
+      }
+    }
+  }
+  throw last;
+}
+
+async function callGemini(model: string, prompt: string, apiKey: string) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 45_000);
+  const timer = setTimeout(() => controller.abort(), 25_000);
   try {
     const res = await fetch(url, {
       method: "POST",
@@ -61,7 +87,7 @@ async function callGemini(prompt: string, apiKey: string) {
     });
     if (!res.ok) {
       const detail = (await res.text()).slice(0, 300);
-      throw new Error(`Gemini returned HTTP ${res.status}: ${detail}`);
+      throw new ProviderError(`Gemini returned HTTP ${res.status}: ${detail}`, RETRYABLE.has(res.status));
     }
     const data = await res.json();
     const text = data?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text ?? "").join("");
@@ -105,31 +131,34 @@ Deno.serve(async (req) => {
   });
   if (memberError || isMember !== true) return failed("You are not a member of this workspace", 403);
 
-  const key = {
+  const pair = {
     workspace_id: request.workspace_id,
     from_version_id: request.from_version_id,
     to_version_id: request.to_version_id,
     provider: PROVIDER,
-    model: MODEL,
     prompt_version: PROMPT_VERSION,
   };
 
+  // Any completed review of this pair by either model is a cache hit.
   const { data: cached } = await supabase
     .from("version_reviews")
-    .select("summary, changes, risks, recommendation, status, created_at")
-    .match(key)
+    .select("summary, changes, risks, recommendation, status, model, created_at")
+    .match(pair)
+    .in("model", [MODEL, FALLBACK_MODEL])
     .eq("status", "completed")
+    .order("created_at", { ascending: false })
+    .limit(1)
     .maybeSingle();
   if (cached) {
-    return json({ ...cached, cached: true, provider: PROVIDER, model: MODEL, prompt_version: PROMPT_VERSION });
+    return json({ ...cached, cached: true, provider: PROVIDER, prompt_version: PROMPT_VERSION });
   }
 
   const apiKey = Deno.env.get("GEMINI_API_KEY");
   if (!apiKey) return failed("AI review is not configured on the server");
 
-  let result;
+  let result, model;
   try {
-    result = await callGemini(buildPrompt(request), apiKey);
+    ({ result, model } = await reviewWithGemini(buildPrompt(request), apiKey));
   } catch (e) {
     return failed(e instanceof DOMException ? "The AI provider timed out" : (e as Error).message);
   }
@@ -137,7 +166,8 @@ Deno.serve(async (req) => {
   // Cache when allowed (editors+, and only for versions already synced;
   // the FK to versions rejects client-only ones such as the root).
   const { error: cacheError } = await supabase.from("version_reviews").insert({
-    ...key,
+    ...pair,
+    model,
     status: "completed",
     summary: result.summary,
     changes: result.changes,
@@ -150,7 +180,7 @@ Deno.serve(async (req) => {
     cached: false,
     stored: !cacheError,
     provider: PROVIDER,
-    model: MODEL,
+    model,
     prompt_version: PROMPT_VERSION,
     created_at: new Date().toISOString(),
     ...result,
