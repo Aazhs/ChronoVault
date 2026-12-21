@@ -84,8 +84,9 @@ inline int run_all() {
 
 #define CV_CHECK_EQ(a, b)                                                          \
     do {                                                                           \
-        const auto& _cv_a = (a);                                                   \
-        const auto& _cv_b = (b);                                                   \
+        /* copies: (a)/(b) may name members of temporaries */                  \
+        const auto _cv_a = (a);                                                    \
+        const auto _cv_b = (b);                                                    \
         if (!(_cv_a == _cv_b))                                                     \
             ::cvtest::report(__FILE__, __LINE__, ::cvtest::describe(#a " == " #b, _cv_a, _cv_b)); \
     } while (0)

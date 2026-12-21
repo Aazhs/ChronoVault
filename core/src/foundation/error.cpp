@@ -43,7 +43,7 @@ ErrorCode error_code_from_string(std::string_view name) noexcept {
     return ErrorCode::internal;
 }
 
-const std::string& Status::message() const noexcept {
+const std::string& Status::message() const& noexcept {
     return error_ ? error_->message : kEmpty;
 }
 

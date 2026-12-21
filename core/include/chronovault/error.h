@@ -56,7 +56,8 @@ public:
     bool ok() const noexcept { return !error_.has_value(); }
     explicit operator bool() const noexcept { return ok(); }
     ErrorCode code() const noexcept { return error_ ? error_->code : ErrorCode::ok; }
-    const std::string& message() const noexcept;
+    const std::string& message() const& noexcept;
+    std::string message() && { return error_ ? std::move(error_->message) : std::string{}; }
     const Error& error() const { return *error_; }
 
 private:
@@ -76,11 +77,12 @@ public:
 
     T& value() & { return std::get<T>(data_); }
     const T& value() const& { return std::get<T>(data_); }
-    T&& value() && { return std::get<T>(std::move(data_)); }
+    T value() && { return std::get<T>(std::move(data_)); }  // by value: safe on temporaries
     T* operator->() { return &value(); }
     const T* operator->() const { return &value(); }
     T& operator*() & { return value(); }
     const T& operator*() const& { return value(); }
+    T operator*() && { return std::move(*this).value(); }
 
     const Error& error() const { return std::get<Error>(data_); }
     ErrorCode code() const noexcept { return ok() ? ErrorCode::ok : error().code; }
