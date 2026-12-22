@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:chronovault/app/app.dart';
 import 'package:chronovault/app/providers.dart';
 import 'package:chronovault/app/router.dart';
@@ -17,18 +19,26 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 class _FakePicker implements WorkspacePicker {
+  _FakePicker([this.pending]);
+  final Completer<String>? pending;
+  int requests = 0;
   @override
   bool get canPickFolder => true;
   @override
   Future<String?> pickFolder() async => '/picked';
   @override
-  Future<String> defaultWorkspace() async => '/app-folder';
+  Future<String> defaultWorkspace() async {
+    requests++;
+    if (pending != null) return pending!.future;
+    return '/app-folder';
+  }
 }
 
 ProviderContainer _pump(
   WidgetTester tester, {
   required Size size,
   InMemoryAppPreferences? prefs,
+  WorkspacePicker? picker,
 }) {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
@@ -48,7 +58,7 @@ ProviderContainer _pump(
         return s;
       }),
       stateDirResolverProvider.overrideWithValue((_) async => '/state'),
-      workspacePickerProvider.overrideWithValue(_FakePicker()),
+      workspacePickerProvider.overrideWithValue(picker ?? _FakePicker()),
     ],
   );
 }
@@ -126,6 +136,46 @@ void main() {
     expect((page.fromVersionId, page.toVersionId), ('a', 'b'));
   });
 
+  testWidgets(
+    'Get started allows one request and recovers from a folder error',
+    (tester) async {
+      final pending = Completer<String>();
+      final picker = _FakePicker(pending);
+      final prefs = InMemoryAppPreferences();
+      final c = _pump(
+        tester,
+        size: const Size(360, 640),
+        prefs: prefs,
+        picker: picker,
+      );
+      await _start(tester, c);
+      final start = find.byKey(const Key('start-local'));
+      expect(find.textContaining('restore an earlier copy'), findsOneWidget);
+      expect(tester.widget<FilledButton>(start).enabled, isTrue);
+      await tester.tap(start);
+      await tester.tap(start);
+      await tester.pump();
+      expect(picker.requests, 1);
+      expect(find.text('Opening folder…'), findsOneWidget);
+      expect(tester.widget<FilledButton>(start).enabled, isFalse);
+      expect(
+        tester
+            .widget<TextButton>(
+              find.widgetWithText(TextButton, 'Choose another folder'),
+            )
+            .enabled,
+        isFalse,
+      );
+      pending.completeError(Exception('unavailable'));
+      await tester.pumpAndSettle();
+      expect(prefs.onboardingDone, isFalse);
+      expect(tester.widget<FilledButton>(start).enabled, isTrue);
+      await tester.tap(find.text('Choose another folder'));
+      await tester.pumpAndSettle();
+      expect(prefs.lastWorkspace, '/picked');
+    },
+  );
+
   testWidgets('first run goes through onboarding, then to the workspace', (
     tester,
   ) async {
@@ -134,11 +184,28 @@ void main() {
     await _start(tester, c);
     expect(find.byType(OnboardingPage), findsOneWidget);
 
-    await tester.tap(find.text('Choose workspace folder'));
+    await tester.tap(find.text('Get started'));
+    await tester.pumpAndSettle();
+    expect(find.byType(WorkspacePage), findsOneWidget);
+    expect(prefs.lastWorkspace, '/app-folder');
+    expect(prefs.onboardingDone, isTrue);
+  });
+
+  testWidgets('changing folders returns to Files after picking a folder', (
+    tester,
+  ) async {
+    final prefs = InMemoryAppPreferences(
+      onboardingDone: true,
+      lastWorkspace: '/demo',
+    );
+    final c = _pump(tester, size: const Size(390, 844), prefs: prefs);
+    await _start(tester, c);
+    c.read(routerProvider).go(AppRoutes.onboardingRoute(change: true));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose another folder'));
     await tester.pumpAndSettle();
     expect(find.byType(WorkspacePage), findsOneWidget);
     expect(prefs.lastWorkspace, '/picked');
-    expect(prefs.onboardingDone, isTrue);
   });
 
   testWidgets('data providers read from the mock core', (tester) async {

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/contracts/contracts.dart';
+import '../security/account_key.dart';
 import 'cloud_models.dart';
 import 'cloud_repository.dart';
 
@@ -25,8 +26,12 @@ class SupabaseCloudRepository implements CloudRepository {
   CloudUser? get currentUser => _toUser(client.auth.currentUser);
 
   @override
-  Stream<CloudUser?> get userChanges =>
-      client.auth.onAuthStateChange.map((s) => _toUser(s.session?.user));
+  Stream<CloudUser?> get userChanges => client.auth.onAuthStateChange.map((s) {
+    if (s.session == null || s.event == AuthChangeEvent.passwordRecovery) {
+      _accountKey = null;
+    }
+    return _toUser(s.session?.user);
+  });
 
   static CloudUser? _toUser(User? u) =>
       u == null ? null : CloudUser(id: u.id, email: u.email);
@@ -69,7 +74,9 @@ class SupabaseCloudRepository implements CloudRepository {
           email: email.trim(),
           password: password,
         );
-        return _toUser(r.user)!;
+        final user = _toUser(r.user)!;
+        _accountKey = _deriveAccountKey(user.id, password);
+        return user;
       });
 
   @override
@@ -83,11 +90,59 @@ class SupabaseCloudRepository implements CloudRepository {
       password: password,
       emailRedirectTo: emailRedirectTo,
     );
-    return r.session == null ? null : _toUser(r.user);
+    // Keep the derived key until an in-process email confirmation callback.
+    // accountKey requires an authenticated session with this same user ID.
+    final user = _toUser(r.user);
+    if (user != null) _accountKey = _deriveAccountKey(user.id, password);
+    return r.session == null ? null : user;
   });
 
   @override
-  Future<void> signOut() => _guard(() => client.auth.signOut());
+  Future<void> signOut() {
+    _accountKey = null;
+    return _guard(() => client.auth.signOut());
+  }
+
+  Future<AccountKey?>? _accountKey;
+
+  Future<AccountKey?> _deriveAccountKey(String member, String password) async {
+    try {
+      return await AccountKey.derive(member, password);
+    } on Object {
+      // Keep local and manual recovery available even if the KDF failed.
+      return null;
+    }
+  }
+
+  @override
+  Future<AccountKey?> get accountKey async {
+    final key = await _accountKey;
+    return key?.member == currentUser?.id ? key : null;
+  }
+
+  @override
+  Future<void> createAccountWorkspace(
+    String member,
+    String id,
+    String envelope,
+  ) => _guard(() async {
+    await client.rpc(
+      'create_account_workspace',
+      params: {'member': member, 'ws': id, 'wrapped_key': envelope},
+    );
+  });
+
+  @override
+  Future<String?> accountEnvelope(String member, String workspace) =>
+      _guard(() async {
+        final row = await client
+            .from('account_workspace_keys')
+            .select('envelope')
+            .eq('user_id', member)
+            .eq('workspace_id', workspace)
+            .maybeSingle();
+        return row?['envelope'] as String?;
+      });
 
   @override
   Future<void> registerDevice({

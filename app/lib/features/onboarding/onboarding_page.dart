@@ -1,7 +1,9 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/providers.dart';
+import '../../app/routes.dart';
 import '../../l10n/app_localizations.dart';
 
 /// Route `/onboarding`: explains workspace-scoped access and lets the user
@@ -19,6 +21,7 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
   bool _busy = false;
 
   Future<void> _choose(Future<String?> Function() pick) async {
+    if (_busy) return;
     final l10n = AppLocalizations.of(context);
     setState(() {
       _busy = true;
@@ -27,13 +30,18 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
     try {
       final path = await pick();
       if (!mounted) return;
-      if (path == null) {
+      if (path == null || path.trim().isEmpty) {
         setState(() => _error = l10n.onboardingNoSelection);
         return;
       }
       await ref.read(workspaceRootProvider.notifier).select(path);
-      await ref.read(onboardingDoneProvider.notifier).complete();
-    } on Exception {
+      if (!mounted) return;
+      if (ref.read(onboardingDoneProvider)) {
+        context.go(AppRoutes.workspace);
+      } else {
+        await ref.read(onboardingDoneProvider.notifier).complete();
+      }
+    } on Object {
       if (mounted) setState(() => _error = l10n.onboardingPickFailed);
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -45,6 +53,9 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
     final l10n = AppLocalizations.of(context);
     final picker = ref.watch(workspacePickerProvider);
     final theme = Theme.of(context);
+    final changing = ref.watch(onboardingDoneProvider);
+    final saved = ref.watch(workspaceRootProvider);
+    final resume = !changing && saved != null && saved.isNotEmpty;
     return Scaffold(
       body: SafeArea(
         child: Center(
@@ -53,53 +64,47 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
             child: ListView(
               padding: const EdgeInsets.all(24),
               children: [
-                Icon(Icons.history, size: 64, color: theme.colorScheme.primary),
+                Icon(Icons.history, size: 48, color: theme.colorScheme.primary),
                 const SizedBox(height: 16),
                 Text(
-                  l10n.onboardingTitle,
+                  changing ? 'Choose a folder' : l10n.onboardingTitle,
                   style: theme.textTheme.headlineMedium,
                 ),
+                const SizedBox(height: 12),
+                Text(
+                  'Save file versions, compare changes and restore an earlier copy.',
+                  style: theme.textTheme.bodyLarge,
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  resume ? 'Continue with your saved folder: $saved' : 'Add files to the ChronoVault folder. Only that folder is tracked.',
+                ),
                 const SizedBox(height: 8),
-                Text(l10n.onboardingIntro, style: theme.textTheme.bodyLarge),
+                const Text('Work offline. Turn on sync whenever you’re ready.'),
                 const SizedBox(height: 24),
-                _Point(
-                  icon: Icons.folder_special_outlined,
-                  title: l10n.onboardingScopeTitle,
-                  body: l10n.onboardingScopeBody,
+                FilledButton(
+                  key: const Key('start-local'),
+                  onPressed: _busy
+                      ? null
+                      : () => _choose(
+                          resume ? () async => saved : picker.defaultWorkspace,
+                        ),
+                  child: Text(
+                    _busy
+                        ? 'Opening folder…'
+                        : changing
+                        ? l10n.onboardingUseAppFolder
+                        : resume
+                        ? 'Continue'
+                        : 'Get started',
+                  ),
                 ),
-                _Point(
-                  icon: Icons.cloud_off_outlined,
-                  title: l10n.onboardingOfflineTitle,
-                  body: l10n.onboardingOfflineBody,
-                ),
-                const SizedBox(height: 24),
+                if (_busy) const LinearProgressIndicator(),
                 if (picker.canPickFolder)
-                  FilledButton.icon(
+                  TextButton(
                     onPressed: _busy ? null : () => _choose(picker.pickFolder),
-                    icon: const Icon(Icons.folder_open),
-                    label: Text(l10n.onboardingChooseFolder),
+                    child: const Text('Choose another folder'),
                   ),
-                if (picker.canPickFolder) const SizedBox(height: 12),
-                if (picker.canPickFolder)
-                  OutlinedButton(
-                    onPressed: _busy
-                        ? null
-                        : () => _choose(picker.defaultWorkspace),
-                    child: Text(l10n.onboardingUseAppFolder),
-                  )
-                else ...[
-                  FilledButton(
-                    onPressed: _busy
-                        ? null
-                        : () => _choose(picker.defaultWorkspace),
-                    child: Text(l10n.onboardingUseAppFolder),
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    l10n.onboardingIosNote,
-                    style: theme.textTheme.bodySmall,
-                  ),
-                ],
                 if (_error != null) ...[
                   const SizedBox(height: 12),
                   Text(
@@ -111,38 +116,6 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
             ),
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _Point extends StatelessWidget {
-  const _Point({required this.icon, required this.title, required this.body});
-
-  final IconData icon;
-  final String title;
-  final String body;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon),
-          const SizedBox(width: 16),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title, style: theme.textTheme.titleMedium),
-                Text(body),
-              ],
-            ),
-          ),
-        ],
       ),
     );
   }

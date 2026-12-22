@@ -277,9 +277,12 @@ class FfiCoreService
     _isolate?.kill(priority: Isolate.beforeNextEvent);
     _fromWorker?.close();
     for (final c in _pending.values) {
-      c.completeError(
-        const CoreException(CoreErrorCode.invalidState, 'Core disposed'),
-      );
+      // Complete with a terminal reply instead of completing the future with
+      // an error. A provider can be disposing at the same time as an in-flight
+      // call, and an unobserved completeError would surface as an uncaught
+      // asynchronous exception during shutdown. Callers that are still
+      // awaiting the reply receive the same CoreException from _errorFrom.
+      c.complete(_Reply(CoreErrorCode.invalidState.code, 'Core disposed'));
     }
     _pending.clear();
     await _events.close();

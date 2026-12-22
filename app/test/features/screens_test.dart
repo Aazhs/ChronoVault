@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:chronovault/app/app.dart';
@@ -19,13 +20,29 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+class _PendingSync extends SyncController {
+  final pending = Completer<WorkspaceKeyPhase>();
+
+  @override
+  SyncState build() => const SyncState(phase: SyncPhase.notLinked);
+
+  @override
+  Future<WorkspaceKeyPhase> connectAccountFolder(
+    String folder, {
+    String? workspaceId,
+  }) => pending.future;
+}
+
 class _Reporter extends LocalLogCrashReporter {
   @override
   Future<String?> logPath() async => '/logs/crash.log';
 }
 
 extension on WidgetTester {
-  Future<ProviderContainer> start([String route = AppRoutes.workspace]) async {
+  Future<ProviderContainer> start([
+    String route = AppRoutes.workspace,
+    bool allowAccountBootstrap = false,
+  ]) async {
     view.devicePixelRatio = 1;
     view.physicalSize = const Size(1200, 1600);
     addTearDown(view.reset);
@@ -45,6 +62,8 @@ extension on WidgetTester {
         ),
         onlineProvider.overrideWith((_) => Stream.value(true)),
         crashReporterProvider.overrideWithValue(_Reporter()),
+        if (!allowAccountBootstrap)
+          accountSyncBootstrapProvider.overrideWith((_) async => null),
       ],
     );
     addTearDown(container.dispose);
@@ -235,6 +254,39 @@ void main() {
     },
   );
 
+  testWidgets('sync setup disables Start syncing until the request finishes', (
+    tester,
+  ) async {
+    final repo = FakeCloudRepository(FakeCloudServer());
+    await repo.signUp(email: 'owner@example.test', password: 'test-password');
+    final sync = _PendingSync();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          preferencesProvider.overrideWithValue(
+            InMemoryAppPreferences(lastWorkspace: '/demo'),
+          ),
+          cloudRepositoryProvider.overrideWithValue(repo),
+          syncControllerProvider.overrideWith(() => sync),
+          accountSyncBootstrapProvider.overrideWith((_) async => null),
+        ],
+        child: const MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          home: SyncPage(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final button = find.byKey(const Key('link-workspace'));
+    await tester.tap(button);
+    await tester.pump();
+    expect(find.text('Setting up sync…'), findsOneWidget);
+    expect(tester.widget<FilledButton>(button).enabled, isFalse);
+    sync.pending.complete(WorkspaceKeyPhase.unlocked);
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(button).enabled, isTrue);
+  });
+
   testWidgets('sync offers to link a folder after sign-up', (tester) async {
     final c = await tester.start(AppRoutes.sync);
     expect(find.text('Sync across your devices'), findsOneWidget);
@@ -243,8 +295,29 @@ void main() {
         .read(cloudRepositoryProvider)!
         .signUp(email: 'user@example.com', password: 'test-password');
     await tester.pumpAndSettle();
-    expect(find.text('Start syncing'), findsOneWidget);
+    expect(find.text('Sync your files'), findsOneWidget);
+    expect(find.textContaining('sync automatically'), findsOneWidget);
+    expect(find.text('Members'), findsNothing);
+    expect(find.text('Import recovery key'), findsNothing);
+    expect(
+      tester
+          .widget<FilledButton>(find.byKey(const Key('link-workspace')))
+          .enabled,
+      isTrue,
+    );
     expect(find.text('user@example.com'), findsOneWidget);
+  });
+
+  testWidgets('sign-in automatically connects the selected folder', (
+    tester,
+  ) async {
+    final c = await tester.start(AppRoutes.sync, true);
+    final repo = c.read(cloudRepositoryProvider)!;
+    await repo.signUp(email: 'auto@example.com', password: 'test-password');
+    await tester.pumpAndSettle();
+    expect(c.read(linkedWorkspaceProvider), isNotNull);
+    expect(find.text('Sync your files'), findsNothing);
+    expect(find.text('Up to date'), findsNothing);
   });
 
   testWidgets('setup, unlock, export and lock gate manual sync', (
@@ -256,17 +329,17 @@ void main() {
     await repo.signUp(email: 'owner@example.test', password: 'test-password');
     await tester.pumpAndSettle();
     expect(c.read(workspaceKeyProvider), WorkspaceKeyPhase.setup);
-    expect(find.textContaining('we can’t recover'), findsOneWidget);
+    expect(find.textContaining('Automatic sync is off'), findsOneWidget);
     await tester.tapAndSettle(find.text('Start syncing'));
-    await tester.tapAndSettle(find.text('Link workspace'));
-    expect(c.read(syncControllerProvider).phase, SyncPhase.locked);
-    expect(find.byKey(const Key('sync-now')), findsNothing);
-    await c.read(syncControllerProvider.notifier).syncNow();
-    expect(repo.server.deviceOwners, isEmpty);
-    await tester.tapAndSettle(find.text('Unlock on this device'));
+    expect(find.text('Link workspace'), findsNothing);
+    expect(c.read(workspaceKeyProvider), WorkspaceKeyPhase.unlocked);
+    expect(repo.server.envelopes, hasLength(1));
     expect(c.read(syncControllerProvider).phase, SyncPhase.idle);
     expect(find.byKey(const Key('sync-now')), findsOneWidget);
     expect(find.byKey(const Key('recovery-code')), findsNothing);
+    expect(find.text('Show recovery key'), findsNothing);
+    await tester.tapAndSettle(find.text('Advanced settings'));
+    expect(find.textContaining('we can’t recover'), findsOneWidget);
     await tester.tapAndSettle(find.text('Show recovery key'));
     final code = tester
         .widget<SelectableText>(find.byKey(const Key('recovery-code')))
@@ -280,6 +353,9 @@ void main() {
     );
     await tester.tapAndSettle(find.text('Lock sync'));
     expect(find.byKey(const Key('recovery-code')), findsNothing);
+    expect(find.byKey(const Key('sync-now')), findsNothing);
+    await c.read(syncControllerProvider.notifier).syncNow();
+    expect(repo.server.deviceOwners, isEmpty);
     expect(c.read(syncControllerProvider).phase, SyncPhase.locked);
     expect(
       c.read(workspaceKeyProvider.notifier).exportRecovery,
@@ -365,10 +441,10 @@ void main() {
       'Demo core (in-memory)',
       'test',
       '/logs/crash.log',
-      '1.0.0',
     ]) {
       expect(find.text(text), findsOneWidget);
     }
+    expect(find.textContaining('App version'), findsOneWidget);
   });
 
   testWidgets('settings persists opt-ins and verifies history', (tester) async {

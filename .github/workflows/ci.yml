@@ -70,3 +70,14 @@ jobs:
         with:
           deno-version: v2.x
       - run: deno test supabase/functions/review-version/review_test.ts
+
+  release-checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s scripts -p 'test_release*.py'
+      - run: bash -n scripts/release_android.sh
+      - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.9

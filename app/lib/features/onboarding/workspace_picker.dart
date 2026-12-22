@@ -33,7 +33,7 @@ class PlatformWorkspacePicker implements WorkspacePicker {
     // The core needs a filesystem path, so the path-returning API is used
     // deliberately (see docs/app.md, Android storage).
     // ignore: deprecated_member_use
-    return FilePicker.getDirectoryPath(dialogTitle: 'Choose workspace folder');
+    return FilePicker.getDirectoryPath(dialogTitle: 'Choose a folder');
   }
 
   @override

@@ -120,6 +120,7 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
     final root = ref.watch(workspaceRootProvider);
     final history = ref.watch(historyProvider).value;
     final branch = history?.branchById(history.currentBranch);
+    final showNewFileFab = files.asData?.value.isNotEmpty ?? true;
     return Scaffold(
       appBar: AppBar(
         title: Column(
@@ -155,12 +156,14 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        key: const Key('new-file'),
-        onPressed: _newFile,
-        icon: const Icon(Icons.note_add_outlined),
-        label: const Text('New file'),
-      ),
+      floatingActionButton: showNewFileFab
+          ? FloatingActionButton.extended(
+              key: const Key('new-file'),
+              onPressed: _newFile,
+              icon: const Icon(Icons.note_add_outlined),
+              label: const Text('New file'),
+            )
+          : null,
       body: AsyncBody<List<WorkspaceFile>>(
         value: files,
         onRetry: () => ref.invalidate(workspaceFilesProvider),

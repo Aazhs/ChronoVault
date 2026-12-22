@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:uuid/uuid.dart';
 
 import '../core/contracts/contracts.dart';
+import '../security/account_key.dart';
 import 'cloud_models.dart';
 import 'cloud_repository.dart';
 
@@ -14,6 +15,8 @@ import 'cloud_repository.dart';
 class FakeCloudServer {
   final Map<String, String> passwords = {}; // email -> password
   final Map<String, String> userIds = {}; // email -> id
+  final Map<(String, String), String> envelopes = {};
+  final Map<String, DateTime> created = {};
   final Map<String, String> workspaceNames = {};
   final Map<String, Map<String, String>> members = {}; // ws -> user -> role
   final Map<String, String> deviceOwners = {}; // device -> user
@@ -68,6 +71,7 @@ class FakeCloudRepository implements CloudRepository {
       throw const CloudException('Invalid login credentials');
     }
     _user = CloudUser(id: server.userIds[email]!, email: email);
+    _accountKey = await AccountKey.fake(_user!.id, password);
     _users.add(_user);
     return _user!;
   }
@@ -89,8 +93,39 @@ class FakeCloudRepository implements CloudRepository {
 
   @override
   Future<void> signOut() async {
+    _accountKey = null;
     _user = null;
     _users.add(null);
+  }
+
+  AccountKey? _accountKey;
+  @override
+  Future<AccountKey?> get accountKey async => _accountKey;
+
+  @override
+  Future<void> createAccountWorkspace(
+    String member,
+    String id,
+    String envelope,
+  ) async {
+    server._check();
+    if (_requireUser() != member ||
+        server.members.values.any((m) => m[member] == 'owner')) {
+      throw const CloudException(
+        'Account changed or already connected. Try again.',
+      );
+    }
+    await createWorkspace(id: id, name: 'My workspace');
+    server.envelopes[(member, id)] = envelope;
+  }
+
+  @override
+  Future<String?> accountEnvelope(String member, String workspace) async {
+    server._check();
+    if (_requireUser() != member || server.role(workspace, member) == null) {
+      throw const CloudException('Workspace access unavailable.');
+    }
+    return server.envelopes[(member, workspace)];
   }
 
   @override
@@ -119,6 +154,7 @@ class FakeCloudRepository implements CloudRepository {
             id: e.key,
             name: server.workspaceNames[e.key] ?? e.key,
             role: e.value[user]!,
+            createdAt: server.created[e.key],
           ),
     ];
   }
@@ -133,6 +169,7 @@ class FakeCloudRepository implements CloudRepository {
     if (server.workspaceNames.containsKey(id)) {
       throw const CloudException('Workspace already exists', code: '23505');
     }
+    server.created[id] = DateTime.now().toUtc();
     server.workspaceNames[id] = name;
     server.members[id] = {user: 'owner'};
     return CloudWorkspace(id: id, name: name, role: 'owner');

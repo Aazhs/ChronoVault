@@ -83,6 +83,38 @@ class _WorkspaceKeyCardState extends ConsumerState<WorkspaceKeyCard>
     final keys = ref.read(workspaceKeyProvider.notifier);
     final unlocked = phase == WorkspaceKeyPhase.unlocked;
     final needsKey = phase == WorkspaceKeyPhase.needsRecovery;
+    if (!unlocked && !needsKey && !_importing) {
+      return Card(
+        margin: const EdgeInsets.all(12),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Sync is paused',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Unlock encrypted sync to continue. Your local files are still available.',
+              ),
+              const SizedBox(height: 12),
+              FilledButton(
+                onPressed: _busy ? null : () => _unlock(),
+                child: Text(_busy ? 'Unlocking…' : l10n.keyUnlock),
+              ),
+              TextButton(
+                onPressed: _busy
+                    ? null
+                    : () => setState(() => _importing = true),
+                child: const Text('Trouble unlocking?'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     final title = unlocked
         ? l10n.keyUnlocked
         : needsKey
@@ -175,17 +207,14 @@ class _WorkspaceKeyCardState extends ConsumerState<WorkspaceKeyCard>
                     child: Text(l10n.keyCancel),
                   ),
                 ] else ...[
-                  if (!needsKey)
-                    FilledButton(
-                      onPressed: _busy ? null : () => _unlock(),
-                      child: Text(l10n.keyUnlock),
-                    ),
-                  OutlinedButton(
+                  FilledButton(
                     onPressed: _busy
                         ? null
                         : () => setState(() => _importing = true),
                     child: Text(l10n.keyImport),
                   ),
+                ],
+                if (!unlocked)
                   TextButton(
                     onPressed: _busy
                         ? null
@@ -204,7 +233,6 @@ class _WorkspaceKeyCardState extends ConsumerState<WorkspaceKeyCard>
                           },
                     child: Text(l10n.keyStop),
                   ),
-                ],
               ],
             ),
           ],

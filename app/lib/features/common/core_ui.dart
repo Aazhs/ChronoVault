@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/providers.dart';
 import '../../core/contracts/contracts.dart';
 import '../../core/core_service.dart';
+import '../../cloud/cloud_models.dart';
 
 /// User-facing text for any error thrown by the core or the cloud layer.
 String describeError(Object error) {
@@ -19,6 +20,11 @@ String describeError(Object error) {
       CoreErrorCode.stackUnderflow => 'Nothing to undo or redo.',
       _ => error.userMessage,
     };
+  }
+  if (error is CloudException) {
+    return error.offline
+        ? "You're offline. Connect to the internet and try again."
+        : error.message;
   }
   return 'Something went wrong. Please try again.';
 }

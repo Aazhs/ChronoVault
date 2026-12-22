@@ -1,7 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:path/path.dart' as p;
 
 import '../../app/providers.dart';
 import '../../app/routes.dart';
@@ -21,7 +20,8 @@ class SyncPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     final repo = ref.watch(cloudRepositoryProvider);
-    final user = ref.watch(cloudUserProvider).value;
+    final account = ref.watch(cloudUserProvider);
+    final user = account.value;
     final sync = ref.watch(syncControllerProvider);
     final linked = ref.watch(linkedWorkspaceProvider);
 
@@ -32,13 +32,13 @@ class SyncPage extends ConsumerWidget {
         title: 'Cloud sync is off in this build',
         message: 'Everything keeps working offline on this device.',
       );
+    } else if (account.isLoading && user == null) {
+      body = const Center(child: CircularProgressIndicator());
     } else if (user == null) {
       body = EmptyState(
         icon: Icons.cloud_outlined,
         title: 'Sync across your devices',
-        message:
-            'Sign in to back up your history and open this workspace on '
-            'another device. Nothing leaves this device until you do.',
+        message: 'Sign in to sync your files and their history. You can keep working offline.',
         action: FilledButton(
           key: const Key('go-sign-in'),
           onPressed: () => context.push(AppRoutes.signIn),
@@ -54,34 +54,36 @@ class SyncPage extends ConsumerWidget {
           if (linked == null)
             const _LinkCard()
           else ...[
-            WorkspaceKeyCard(key: ValueKey((linked, user.id))),
-            if (sync.phase != SyncPhase.locked) _StatusCard(state: sync),
+            if (sync.phase == SyncPhase.locked)
+              WorkspaceKeyCard(key: ValueKey((linked, user.id)))
+            else
+              _StatusCard(state: sync),
             if (sync.unreadConflicts.isNotEmpty) _ConflictCard(state: sync),
-            if (sync.lastReport != null)
-              SyncReportCard(report: sync.lastReport!, state: sync),
-            _MembersCard(workspaceId: linked),
           ],
-          const Divider(),
-          _CloudWorkspacesCard(linked: linked),
+          ExpansionTile(
+            key: ValueKey((linked, user.id, sync.phase == SyncPhase.locked)),
+            title: const Text('Advanced settings'),
+            subtitle: Text(
+              linked == null
+                  ? 'Open a folder from another device'
+                  : 'Recovery, sharing and other folders',
+            ),
+            children: [
+              if (linked != null) ...[
+                if (sync.phase != SyncPhase.locked) const WorkspaceKeyCard(),
+                if (sync.lastReport != null)
+                  SyncReportCard(report: sync.lastReport!, state: sync),
+                _MembersCard(workspaceId: linked),
+              ],
+              _CloudWorkspacesCard(linked: linked),
+            ],
+          ),
         ],
       );
     }
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(l10n.titleSync),
-        actions: [
-          if (linked != null && user != null && sync.phase != SyncPhase.locked)
-            IconButton(
-              key: const Key('sync-now'),
-              tooltip: 'Sync now',
-              icon: const Icon(Icons.sync),
-              onPressed: sync.phase == SyncPhase.syncing
-                  ? null
-                  : () => ref.read(syncControllerProvider.notifier).syncNow(),
-            ),
-        ],
-      ),
+      appBar: AppBar(title: Text(l10n.titleSync)),
       body: body,
     );
   }
@@ -107,13 +109,37 @@ class _AccountTile extends ConsumerWidget {
   );
 }
 
-class _LinkCard extends ConsumerWidget {
+class _LinkCard extends ConsumerStatefulWidget {
   const _LinkCard();
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_LinkCard> createState() => _LinkCardState();
+}
+
+class _LinkCardState extends ConsumerState<_LinkCard> {
+  bool _busy = false;
+
+  Future<void> _start(String root) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await runCoreAction(
+        context,
+        () => ref
+            .read(syncControllerProvider.notifier)
+            .connectAccountFolder(root),
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final root = ref.watch(workspaceRootProvider);
-    final l10n = AppLocalizations.of(context);
+    final automatic = ref.watch(preferencesProvider).autoSync;
+    final bootstrap = ref.watch(accountSyncBootstrapProvider);
+    final connecting = bootstrap.isLoading || _busy;
     return Card(
       margin: const EdgeInsets.all(12),
       child: Padding(
@@ -121,37 +147,36 @@ class _LinkCard extends ConsumerWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(l10n.keySetup, style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 8),
-            Text(l10n.keySetupBody),
-            const SizedBox(height: 8),
-            Text(l10n.keyWarning),
-            const SizedBox(height: 12),
-            FilledButton.icon(
-              key: const Key('link-workspace'),
-              onPressed: () async {
-                final name = await promptText(
-                  context,
-                  title: 'Name the cloud workspace',
-                  label: 'Name',
-                  initial: root == null ? 'My workspace' : p.basename(root),
-                  confirm: l10n.keyLink,
-                  validate: (v) => v.isEmpty || v.length > 100
-                      ? 'Use 1 to 100 characters'
-                      : null,
-                );
-                if (name == null || !context.mounted) return;
-                await runCoreAction(
-                  context,
-                  () => ref
-                      .read(syncControllerProvider.notifier)
-                      .linkCurrentWorkspace(name),
-                  success: l10n.keyLinked,
-                );
-              },
-              icon: const Icon(Icons.cloud_upload_outlined),
-              label: const Text('Start syncing'),
+            Text(
+              'Sync your files',
+              style: Theme.of(context).textTheme.titleMedium,
             ),
+            const SizedBox(height: 8),
+            Text(
+              automatic
+                  ? 'Your files and their history sync automatically across your devices when you’re online.'
+                  : 'Automatic sync is off. Choose Sync now to send your changes after setup.',
+            ),
+            const SizedBox(height: 8),
+            const Text('Your cloud copy is encrypted.'),
+            const SizedBox(height: 12),
+            FilledButton(
+              key: const Key('link-workspace'),
+              onPressed: connecting || root == null || root.isEmpty
+                  ? null
+                  : () {
+                      _start(root);
+                    },
+              child: Text(connecting ? 'Setting up sync…' : 'Start syncing'),
+            ),
+            if (connecting) const LinearProgressIndicator(),
+            if (bootstrap.hasError) ...[
+              const SizedBox(height: 8),
+              Text(
+                describeSyncError(bootstrap.error!),
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ],
           ],
         ),
       ),
@@ -175,6 +200,7 @@ class _StatusCard extends ConsumerWidget {
         Icons.cloud_queue,
         '${state.pending} change(s) waiting',
       ),
+      _ when state.lastSyncAt == null => (Icons.cloud_queue, 'Ready to sync'),
       _ => (Icons.cloud_done_outlined, 'Up to date'),
     };
     return Card(
@@ -204,8 +230,7 @@ class _StatusCard extends ConsumerWidget {
           SwitchListTile(
             title: const Text('Sync automatically'),
             subtitle: const Text(
-              'After changes, when other devices change something, and when '
-              'you reconnect.',
+              'Sync changes from all your devices when you’re online.',
             ),
             value: ref.watch(preferencesProvider).autoSync,
             onChanged: (v) async {
@@ -233,6 +258,7 @@ class _StatusCard extends ConsumerWidget {
                 child: const Text('Stop syncing'),
               ),
               FilledButton.tonal(
+                key: const Key('sync-now'),
                 onPressed: state.phase == SyncPhase.syncing
                     ? null
                     : () => ref.read(syncControllerProvider.notifier).syncNow(),
@@ -465,7 +491,7 @@ class _CloudWorkspacesCard extends ConsumerWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const ListTile(
-          title: Text('Your cloud workspaces'),
+          title: Text('Folders in your account'),
           subtitle: Text(
             'Open one on this device to download its history and files into '
             'a new, empty folder.',
@@ -511,17 +537,15 @@ class _CloudWorkspacesCard extends ConsumerWidget {
     WidgetRef ref,
     CloudWorkspace w,
   ) async {
-    final picker = ref.read(workspacePickerProvider);
-    final folder = picker.canPickFolder
-        ? await picker.pickFolder()
-        : await picker.defaultWorkspace();
-    if (folder == null || !context.mounted) return;
-    await ref.read(preferencesProvider).setLinkedWorkspaceId(folder, w.id);
-    await ref.read(workspaceRootProvider.notifier).select(folder);
-    ref.invalidate(linkedWorkspaceProvider);
-    if (context.mounted) {
-      showMessage(context, AppLocalizations.of(context).keyLinked);
-      context.go(AppRoutes.sync);
-    }
+    await runCoreAction(context, () async {
+      final picker = ref.read(workspacePickerProvider);
+      final folder = picker.canPickFolder
+          ? await picker.pickFolder()
+          : await picker.defaultWorkspace();
+      if (folder == null || !context.mounted) return;
+      await ref
+          .read(syncControllerProvider.notifier)
+          .connectAccountFolder(folder, workspaceId: w.id);
+    });
   }
 }

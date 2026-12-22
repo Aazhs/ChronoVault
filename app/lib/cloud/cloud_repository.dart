@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import '../core/contracts/contracts.dart';
+import '../security/account_key.dart';
 import 'cloud_models.dart';
 
 /// Everything the app needs from the cloud backend (Supabase). Feature code
@@ -36,6 +37,16 @@ abstract class CloudRepository {
   });
 
   Future<List<CloudWorkspace>> listWorkspaces();
+
+  /// Only available following password authentication in this session.
+  Future<AccountKey?> get accountKey;
+
+  Future<void> createAccountWorkspace(
+    String member,
+    String id,
+    String envelope,
+  );
+  Future<String?> accountEnvelope(String member, String workspace);
 
   /// Creates `public.workspaces` with [id] = the core's workspace id, so every
   /// device's history shares one root. The creator becomes owner.

@@ -1,8 +1,10 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/crash_reporting.dart';
+import '../../app/app_update.dart';
 import '../../app/providers.dart';
 import '../../app/routes.dart';
 import '../../app/workspace_capture.dart';
@@ -153,7 +155,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               title: const Text('Local crash log'),
               subtitle: SelectableText(logPath),
             ),
-          const ListTile(title: Text('App version'), subtitle: Text('1.0.0')),
+          const _AppUpdateTile(),
           heading('Keyboard shortcuts'),
           const ListTile(title: Text('Undo'), subtitle: Text('Cmd/Ctrl+Z')),
           const ListTile(
@@ -170,6 +172,72 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _AppUpdateTile extends StatefulWidget {
+  const _AppUpdateTile();
+
+  @override
+  State<_AppUpdateTile> createState() => _AppUpdateTileState();
+}
+
+class _AppUpdateTileState extends State<_AppUpdateTile> {
+  final _service = const AppUpdateService();
+  AppUpdateInfo? _info;
+  bool _checking = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _check();
+  }
+
+  Future<void> _check() async {
+    if (mounted) setState(() => _checking = true);
+    final result = await _service.check();
+    if (!mounted) return;
+    setState(() {
+      _info = result;
+      _checking = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final info = _info;
+    final title = info?.available == true
+        ? 'Update available · v${info!.latest}'
+        : 'App version · v${_service.currentVersion}';
+    final subtitle = _checking
+        ? 'Checking for updates…'
+        : info == null
+        ? 'Could not check right now. You can try again later.'
+        : info.available
+        ? 'Download the official release. Your files stay in place.'
+        : info.newerRelease
+        ? 'A newer release exists, but it is not installable for this device yet.'
+        : 'You are up to date.';
+    return ListTile(
+      title: Text(title),
+      subtitle: Text(subtitle),
+      trailing: info?.available == true
+          ? TextButton(
+              onPressed: () =>
+                  launchUrl(info!.url, mode: LaunchMode.externalApplication),
+              child: const Text('Open release'),
+            )
+          : IconButton(
+              tooltip: 'Check for updates',
+              onPressed: _checking ? null : _check,
+              icon: _checking
+                  ? const SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.refresh),
+            ),
     );
   }
 }

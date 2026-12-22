@@ -1,0 +1,262 @@
+@TestOn('vm')
+library;
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:chronovault/app/providers.dart';
+import 'package:chronovault/cloud/cloud_models.dart';
+import 'package:chronovault/cloud/cloud_providers.dart';
+import 'package:chronovault/cloud/fake_cloud_repository.dart';
+import 'package:chronovault/core/contracts/contracts.dart';
+import 'package:chronovault/core/ffi/ffi_core_service.dart';
+import 'package:chronovault/security/account_key.dart';
+import 'package:chronovault/security/workspace_key.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:uuid/uuid.dart';
+
+void main() {
+  const email = 'sync@example.test';
+  const password = 'test password';
+  late FakeCloudServer server;
+  late Directory tmp;
+
+  setUp(() async {
+    server = FakeCloudServer();
+    tmp = await Directory.systemTemp.createTemp('cv_account_');
+    addTearDown(() => tmp.delete(recursive: true));
+  });
+
+  String folder(String name) =>
+      (Directory(p.join(tmp.path, name))..createSync()).path;
+  ProviderContainer device(FakeCloudRepository repo, {bool watch = true}) {
+    final core = FfiCoreService();
+    final c = ProviderContainer(
+      overrides: [
+        coreServiceProvider.overrideWithValue(core),
+        cloudRepositoryProvider.overrideWithValue(repo),
+        stateDirResolverProvider.overrideWithValue(
+          (root) async => '$root-state',
+        ),
+        onlineProvider.overrideWith((_) => Stream.value(true)),
+      ],
+    );
+    if (watch) {
+      c.listen(syncControllerProvider, (_, _) {});
+      c.listen(defaultWorkspaceProvider, (_, _) {});
+    }
+    addTearDown(() async {
+      await core.close();
+      c.dispose();
+      await core.dispose();
+    });
+    return c;
+  }
+
+  Future<void> synced(ProviderContainer c) async {
+    final done = Completer<void>();
+    final sub = c.listen(syncControllerProvider, (_, value) {
+      if (done.isCompleted) return;
+      if (value.phase == SyncPhase.error) done.completeError(value.message!);
+      if (value.lastSyncAt != null && value.phase == SyncPhase.idle) {
+        done.complete();
+      }
+    }, fireImmediately: true);
+    await done.future.timeout(const Duration(seconds: 10));
+    sub.close();
+  }
+
+  test('setup before a screen mounts requires a signed-in account', () async {
+    final repo = FakeCloudRepository(server);
+    final c = device(repo, watch: false);
+    final root = folder('early');
+    final sync = c.read(syncControllerProvider.notifier);
+    await expectLater(
+      sync.connectAccountFolder(root),
+      throwsA(isA<CloudException>()),
+    );
+    expect(c.read(workspaceRootProvider), isNull);
+    await repo.signUp(email: email, password: password);
+    await c.read(preferencesProvider).setAutoSync(false);
+    expect(
+      await sync.connectAccountFolder(root).timeout(const Duration(seconds: 3)),
+      WorkspaceKeyPhase.unlocked,
+    );
+    expect(c.read(linkedWorkspaceProvider), server.workspaceNames.keys.single);
+  });
+
+  test(
+    'first and second devices auto-sync through the same encrypted workspace',
+    () async {
+      final a = FakeCloudRepository(server);
+      await a.signUp(email: email, password: password);
+      final first = device(a);
+      final controller = first.read(syncControllerProvider.notifier);
+      expect(
+        await controller.connectAccountFolder(folder('a')),
+        WorkspaceKeyPhase.unlocked,
+      );
+      await synced(first);
+      final core = first.read(coreServiceProvider) as FfiCoreService;
+      expect(core.encryptedStore, isTrue);
+      final recovery = first
+          .read(workspaceKeyProvider.notifier)
+          .exportRecovery();
+      expect(server.envelopes.values.single, isNot(contains(recovery)));
+      await core.execute(OperationRequest.create('hello.txt', 'hello from A'));
+      await controller.syncNow();
+      final b = FakeCloudRepository(server);
+      await b.signIn(email: email, password: password);
+      final second = device(b);
+      final root = folder('b');
+      final ws = first.read(linkedWorkspaceProvider);
+      expect((await second.read(defaultWorkspaceProvider.future))?.id, ws);
+      expect(
+        await second
+            .read(syncControllerProvider.notifier)
+            .connectAccountFolder(root),
+        WorkspaceKeyPhase.unlocked,
+      );
+      await synced(second);
+      expect(server.workspaceNames, hasLength(1));
+      expect(second.read(linkedWorkspaceProvider), ws);
+      expect(
+        second.read(workspaceKeyProvider.notifier).exportRecovery(),
+        recovery,
+      );
+      expect(
+        (second.read(coreServiceProvider) as FfiCoreService).encryptedStore,
+        isTrue,
+      );
+      expect(
+        File(p.join(root, 'hello.txt')).readAsStringSync(),
+        'hello from A',
+      );
+      await second.read(coreServiceProvider).close();
+      await b.signOut();
+      await second.pump();
+      expect(await b.accountKey, isNull);
+      expect(second.read(workspaceKeyProvider), WorkspaceKeyPhase.setup);
+    },
+  );
+
+  test(
+    'an onboarded empty folder can join the account workspace safely',
+    () async {
+      final owner = FakeCloudRepository(server);
+      await owner.signUp(email: email, password: password);
+      final first = device(owner);
+      final firstRoot = folder('owner');
+      await first.read(workspaceRootProvider.notifier).select(firstRoot);
+      await first.read(onboardingDoneProvider.notifier).complete();
+      await first.read(coreSessionProvider.future);
+      await first
+          .read(syncControllerProvider.notifier)
+          .connectAccountFolder(firstRoot);
+
+      final secondRepo = FakeCloudRepository(server);
+      await secondRepo.signIn(email: email, password: password);
+      final second = device(secondRepo);
+      final secondRoot = folder('second');
+      await second.read(workspaceRootProvider.notifier).select(secondRoot);
+      await second.read(onboardingDoneProvider.notifier).complete();
+      await second.read(coreSessionProvider.future);
+      expect(
+        (second.read(coreServiceProvider) as FfiCoreService).encryptedStore,
+        isFalse,
+      );
+
+      await second
+          .read(syncControllerProvider.notifier)
+          .connectAccountFolder(secondRoot);
+      await synced(second);
+      expect(
+        (second.read(coreServiceProvider) as FfiCoreService).encryptedStore,
+        isTrue,
+      );
+      expect(
+        second.read(linkedWorkspaceProvider),
+        first.read(linkedWorkspaceProvider),
+      );
+    },
+  );
+
+  test(
+    'legacy links take priority and only recovery unlocks a missing key',
+    () async {
+      final repo = FakeCloudRepository(server);
+      await repo.signUp(email: email, password: password);
+      final old = const Uuid().v4();
+      final other = const Uuid().v4();
+      await repo.createWorkspace(id: old, name: 'Z');
+      await repo.createWorkspace(id: other, name: 'A');
+      server.created[old] = DateTime.utc(2020);
+      final c = device(repo);
+      final root = folder('old');
+      await c.read(preferencesProvider).setLinkedWorkspaceId(root, other);
+      await c.read(preferencesProvider).setAutoSync(false);
+      expect((await c.read(defaultWorkspaceProvider.future))?.id, old);
+      final controller = c.read(syncControllerProvider.notifier);
+      expect(
+        await controller.connectAccountFolder(root),
+        WorkspaceKeyPhase.needsRecovery,
+      );
+      expect(c.read(linkedWorkspaceProvider), other);
+      expect(server.envelopes, isEmpty);
+      await expectLater(
+        controller.connectAccountFolder(root, workspaceId: old),
+        throwsA(isA<CloudException>()),
+      );
+      final key = await WorkspaceKey.generate(other);
+      await c
+          .read(workspaceKeyProvider.notifier)
+          .importRecovery(key.exportRecovery());
+      expect(c.read(workspaceKeyProvider), WorkspaceKeyPhase.unlocked);
+      expect(server.deviceOwners, isEmpty);
+    },
+  );
+
+  test('offline discovery leaves the folder untouched and retry excludes invitations', () async {
+    final owner = FakeCloudRepository(server);
+    final repo = FakeCloudRepository(server);
+    await owner.signUp(email: 'other@example.test', password: password);
+    await repo.signUp(email: email, password: password);
+    final shared = const Uuid().v4();
+    await owner.createWorkspace(id: shared, name: 'Shared');
+    await owner.inviteMember(shared, email, 'editor');
+    final c = device(repo);
+    final controller = c.read(syncControllerProvider.notifier);
+    final root = folder('offline');
+    server.offline = true;
+    await expectLater(
+      controller.connectAccountFolder(root),
+      throwsA(isA<CloudException>().having((e) => e.offline, 'offline', true)),
+    );
+    expect(c.read(workspaceRootProvider), isNull);
+    expect(c.read(preferencesProvider).linkedWorkspaceId(root), isNull);
+    server.offline = false;
+    expect(await c.read(defaultWorkspaceProvider.future), isNull);
+    await controller.connectAccountFolder(root);
+    await synced(c);
+    expect(c.read(linkedWorkspaceProvider), isNot(shared));
+    expect(server.workspaceNames, hasLength(2));
+  });
+
+  test('real password envelope binds the workspace and rejects changed credentials', () async {
+    final key = await WorkspaceKey.generate('one');
+    final account = await AccountKey.derive('member', password);
+    final envelope = await account.wrap(key);
+    final second = await AccountKey.derive('member', password);
+    expect(await second.unwrap('one', envelope), key.exportRecovery());
+    expect(await second.unwrap('two', envelope), isNull);
+    expect(
+      await (await AccountKey.derive(
+        'member',
+        'changed',
+      )).unwrap('one', envelope),
+      isNull,
+    );
+  });
+}

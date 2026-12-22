@@ -1,9 +1,10 @@
 import 'dart:async';
-import 'dart:io' show Platform;
+import 'dart:io' show Directory, Platform;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
 
 import '../app/providers.dart';
 import '../core/contracts/contracts.dart';
@@ -64,6 +65,24 @@ final cloudWorkspacesProvider =
       return repo.listWorkspaces();
     });
 
+/// Never auto-select a shared workspace. Server creation time and UUID make
+/// this stable across renames, locales and unordered membership responses.
+CloudWorkspace? _defaultWorkspace(List<CloudWorkspace> workspaces) {
+  final owned = workspaces.where((w) => w.role == 'owner').toList()
+    ..sort((a, b) {
+      final order = (a.createdAt?.microsecondsSinceEpoch ?? 0).compareTo(
+        b.createdAt?.microsecondsSinceEpoch ?? 0,
+      );
+      return order == 0 ? a.id.compareTo(b.id) : order;
+    });
+  return owned.firstOrNull;
+}
+
+final defaultWorkspaceProvider = FutureProvider.autoDispose<CloudWorkspace?>(
+  (ref) async =>
+      _defaultWorkspace(await ref.watch(cloudWorkspacesProvider.future)),
+);
+
 final cloudMembersProvider = FutureProvider.autoDispose
     .family<List<CloudMember>, String>((ref, ws) async {
       final repo = ref.watch(cloudRepositoryProvider);
@@ -87,14 +106,17 @@ final onlineProvider = StreamProvider<bool>((ref) async* {
 });
 
 class SyncPrefsCursorStore implements SyncCursorStore {
-  SyncPrefsCursorStore(this.ref);
+  SyncPrefsCursorStore(this.ref, this.root);
   final Ref ref;
+  // Each folder has its own history. A second folder must pull from zero,
+  // even if the previous folder already acknowledged thousands of changes.
+  final String root;
   @override
   int pullCursor(String workspaceId) =>
-      ref.read(preferencesProvider).pullCursor(workspaceId);
+      ref.read(preferencesProvider).pullCursor('$workspaceId:$root');
   @override
   Future<void> setPullCursor(String workspaceId, int seq) =>
-      ref.read(preferencesProvider).setPullCursor(workspaceId, seq);
+      ref.read(preferencesProvider).setPullCursor('$workspaceId:$root', seq);
 }
 
 /// Override this factory to use an ABI-backed implementation or a test cipher.
@@ -143,12 +165,42 @@ class WorkspaceKeyController extends Notifier<WorkspaceKeyPhase> {
 
   Future<void> unlock() async {
     final session = ++_session;
-    final key = await _store!.read();
+    final store = _store;
+    if (store == null) {
+      throw const CloudException('Sign in and link this folder first.');
+    }
+    final key = await store.read();
     if (_session != session) return;
     _key = key;
-    state = key == null
-        ? WorkspaceKeyPhase.needsRecovery
-        : WorkspaceKeyPhase.unlocked;
+    if (key != null) {
+      state = WorkspaceKeyPhase.unlocked;
+      return;
+    }
+    state = WorkspaceKeyPhase.needsRecovery;
+    final repo = ref.read(cloudRepositoryProvider);
+    if (repo == null) return;
+    final account = await repo.accountKey;
+    if (_session != session ||
+        account == null ||
+        account.member != store.memberId) {
+      return;
+    }
+    try {
+      final envelope = await repo.accountEnvelope(
+        store.memberId,
+        store.workspaceId,
+      );
+      if (envelope == null) return;
+      final code = await account.unwrap(store.workspaceId, envelope);
+      if (code != null &&
+          _session == session &&
+          repo.currentUser?.id == store.memberId) {
+        await importRecovery(code);
+      }
+    } on CloudException catch (e) {
+      // Older servers have no envelope table. Manual recovery still works.
+      if (e.code != 'PGRST205' && e.code != '42P01') rethrow;
+    }
   }
 
   Future<void> importRecovery(String code) async {
@@ -315,7 +367,9 @@ class SyncController extends Notifier<SyncState> {
     });
     // Back online -> sync.
     ref.listen(onlineProvider, (prev, next) {
-      if (next.value == true && prev?.value == false) {
+      if (next.value == true &&
+          prev?.value == false &&
+          ref.read(preferencesProvider).autoSync) {
         _schedule(immediate: true);
       }
       if (next.value == false) {
@@ -359,6 +413,7 @@ class SyncController extends Notifier<SyncState> {
 
   /// Runs one sync round now. Concurrent calls coalesce into one extra round.
   Future<void> syncNow() async {
+    if (_linking) return;
     final repo = _repo;
     final ws = ref.read(linkedWorkspaceProvider);
     final root = ref.read(workspaceRootProvider);
@@ -394,19 +449,21 @@ class SyncController extends Notifier<SyncState> {
           'This folder belongs to a different workspace than the linked one',
         );
       }
-      if (_registeredDevices.add('${repo.currentUser!.id}:${info.deviceId}')) {
+      final registration = '${repo.currentUser!.id}:${info.deviceId}';
+      if (!_registeredDevices.contains(registration)) {
         await repo.registerDevice(
           deviceId: info.deviceId,
           name: deviceName(),
           platform: devicePlatform(),
         );
+        _registeredDevices.add(registration);
       }
       cancel.throwIfCancelled();
       final engine = SyncEngine(
         cipher: cipher,
         core: core,
         cloud: repo,
-        cursors: SyncPrefsCursorStore(ref),
+        cursors: SyncPrefsCursorStore(ref, root),
         workspaceRoot: info.workspaceRoot,
         stateDir: info.stateDir,
       );
@@ -461,6 +518,159 @@ class SyncController extends Notifier<SyncState> {
         _again = false;
         _schedule();
       }
+    }
+  }
+
+  /// Call after the user accepts [folder], before opening it locally. A fresh
+  /// native store sees the cloud UUID and key on its very first open.
+  Future<WorkspaceKeyPhase> connectAccountFolder(
+    String folder, {
+    String? workspaceId,
+  }) async {
+    final repo = _repo;
+    final member = repo?.currentUser?.id;
+    if (repo == null || member == null) {
+      throw const CloudException('Sign in to connect this folder.');
+    }
+    if (_linking || folder.trim().isEmpty) {
+      throw const CloudException('Choose a folder and try again.');
+    }
+    _linking = true;
+    final prefs = ref.read(preferencesProvider);
+    final previous = ref.read(workspaceRootProvider);
+    final linked = prefs.linkedWorkspaceId(folder);
+    void checkSession(String? root) {
+      if (!ref.mounted ||
+          repo.currentUser?.id != member ||
+          ref.read(cloudUserProvider).value?.id != member ||
+          ref.read(workspaceRootProvider) != root) {
+        throw const CloudException(
+          'Account or folder changed. Please try again.',
+        );
+      }
+    }
+
+    // A caller can start setup from onboarding before a screen watches auth.
+    // Keep the stream active while waiting for its initial session.
+    final auth = ref.container.listen(cloudUserProvider, (_, _) {});
+    try {
+      final user = await ref.read(cloudUserProvider.future);
+      if (user?.id != member && repo.currentUser?.id == member) {
+        // An immediate sign-in can race a queued signed-out stream event.
+        ref.invalidate(cloudUserProvider);
+        await ref.read(cloudUserProvider.future);
+      }
+      checkSession(previous);
+      final workspaces = await repo.listWorkspaces();
+      checkSession(previous);
+      final core = ref.read(coreServiceProvider);
+      final stateDir = await ref.read(stateDirResolverProvider)(folder);
+      final stored = core is EncryptedWorkspaceCore
+          ? await core.storedWorkspace(stateDir)
+          : null;
+      final openInfo = previous == folder && core.isOpen
+          ? await core.workspaceInfo()
+          : null;
+      final local = stored?.workspaceId ?? openInfo?.workspaceId;
+      checkSession(previous);
+      final known = workspaces.map((w) => w.id).toSet();
+      final target =
+          workspaceId ??
+          linked ??
+          (known.contains(local) ? local : _defaultWorkspace(workspaces)?.id);
+      if (target != null && !known.contains(target)) {
+        throw const CloudException(
+          'This account cannot access the linked workspace.',
+        );
+      }
+      final replacingUntouchedLocal =
+          local != null &&
+          target != null &&
+          local != target &&
+          openInfo != null &&
+          openInfo.versionCount <= 1 &&
+          openInfo.pendingCount == 0 &&
+          (await Directory(folder).list(followLinks: false).toList()).isEmpty;
+      if ((linked != null && linked != target) ||
+          (local != null &&
+              target != null &&
+              local != target &&
+              !replacingUntouchedLocal)) {
+        throw const CloudException(
+          'This folder has different history. Choose another folder.',
+        );
+      }
+      if (replacingUntouchedLocal) {
+        await core.close();
+        final state = Directory(stateDir);
+        if (await state.exists()) await state.delete(recursive: true);
+      }
+      final id = target ?? local ?? const Uuid().v4();
+      if (target == null) {
+        if (stored?.encrypted == true) {
+          throw const CloudException(
+            'Sign in with the account that owns this encrypted folder.',
+          );
+        }
+        final account = await repo.accountKey;
+        if (account == null || account.member != member) {
+          throw const CloudException(
+            'Sign in again with your password to set up sync.',
+          );
+        }
+        checkSession(previous);
+        final store = WorkspaceKeyStore(
+          ref.read(secureStoreProvider),
+          member,
+          id,
+        );
+        final envelope = await account.wrap(await store.setup());
+        checkSession(previous);
+        try {
+          await repo.createAccountWorkspace(member, id, envelope);
+        } on CloudException catch (e) {
+          if (e.code == 'PGRST202' || e.code == '42883') {
+            throw const CloudException(
+              'This server needs an update before you can set up account sync.',
+            );
+          }
+          rethrow;
+        }
+        checkSession(previous);
+        ref.invalidate(cloudWorkspacesProvider);
+      }
+      checkSession(previous);
+      if (prefs.linkedWorkspaceId(folder) != linked) {
+        throw const CloudException('Folder link changed. Please try again.');
+      }
+      if (linked == null) {
+        await prefs.setLinkedWorkspaceId(folder, id);
+        checkSession(previous);
+      }
+      if (folder != previous) {
+        await ref.read(workspaceRootProvider.notifier).select(folder);
+      }
+      ref.invalidate(linkedWorkspaceProvider);
+      ref.invalidate(workspaceKeyProvider);
+      checkSession(folder);
+      if (ref.read(linkedWorkspaceProvider) != id) {
+        throw const CloudException('Could not save this folder link.');
+      }
+      final keys = ref.read(workspaceKeyProvider.notifier);
+      await keys.unlock();
+      checkSession(folder);
+      final phase = ref.read(workspaceKeyProvider);
+      if (phase == WorkspaceKeyPhase.unlocked) {
+        // Wait until the core has reopened with the account workspace. This
+        // closes the untouched local bootstrap before auto-sync can race in.
+        ref.invalidate(coreSessionProvider);
+        await ref.read(coreSessionProvider.future);
+        checkSession(folder);
+      }
+      return phase;
+    } finally {
+      auth.close();
+      _linking = false;
     }
   }
 
@@ -524,3 +734,20 @@ class SyncController extends Notifier<SyncState> {
 final syncControllerProvider = NotifierProvider<SyncController, SyncState>(
   SyncController.new,
 );
+
+/// Completes the normal account setup without making the user repeat the
+/// folder-link action after sign-in. The visible sync card remains available
+/// as a retry path when this background attempt fails.
+final accountSyncBootstrapProvider =
+    FutureProvider.autoDispose<WorkspaceKeyPhase?>((ref) async {
+      final repo = ref.watch(cloudRepositoryProvider);
+      final user = await ref.watch(cloudUserProvider.future);
+      final root = ref.watch(workspaceRootProvider);
+      final linked = ref.watch(linkedWorkspaceProvider);
+      if (repo == null || user == null || root == null || linked != null) {
+        return null;
+      }
+      return ref
+          .read(syncControllerProvider.notifier)
+          .connectAccountFolder(root);
+    });
