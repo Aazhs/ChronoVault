@@ -45,7 +45,7 @@ def stage(source, destination, tag, repository):
     names = list(DESKTOP)
     if any((source / name).exists() for name in ANDROID):
         names.extend(ANDROID)
-        android = "Android users can open the APK for their CPU and confirm Update (usually arm64-v8a)."
+        android = "Android users can open the APK for their CPU and confirm Update (usually arm64-v8a). Production signing is recommended before wider distribution."
     else:
         android = "No signed Android update is available for this build."
     destination.mkdir()
