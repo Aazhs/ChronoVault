@@ -258,6 +258,7 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
           PopupMenuButton<String>(
             onSelected: (v) {
               if (v == 'snapshot') _snapshot();
+              if (v == 'workspaces') context.go(AppRoutes.sync);
               if (v == 'change') {
                 context.go(AppRoutes.onboardingRoute(change: true));
               }
@@ -273,6 +274,11 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
                 value: 'change',
                 child: Text('Change workspace'),
               ),
+              if (signedIn)
+                const PopupMenuItem(
+                  value: 'workspaces',
+                  child: Text('Your workspaces'),
+                ),
               if (signedIn && linked == null)
                 PopupMenuItem(
                   enabled: !_creating,

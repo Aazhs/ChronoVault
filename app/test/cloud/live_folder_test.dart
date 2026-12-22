@@ -2,22 +2,27 @@
 @Tags(['live'])
 library;
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:chronovault/app/providers.dart';
+import 'package:chronovault/app/workspace_capture.dart';
 import 'package:chronovault/cloud/cloud_providers.dart';
 import 'package:chronovault/cloud/supabase_cloud_repository.dart';
 import 'package:chronovault/core/contracts/contracts.dart';
 import 'package:chronovault/core/ffi/ffi_core_service.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 void main() {
+  final binding = TestWidgetsFlutterBinding.ensureInitialized();
+  binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   final env = Platform.environment;
   test(
-    'a second session opens a named project and downloads its files',
+    'a named project syncs external and in-app edits automatically',
     () async {
       final tmp = await Directory.systemTemp.createTemp('cv_live_folder_');
       addTearDown(() => tmp.delete(recursive: true));
@@ -51,18 +56,34 @@ void main() {
           email: env['CV_LIVE_EMAIL_A']!,
           password: env['CV_LIVE_PASSWORD']!,
         );
-        await container.read(preferencesProvider).setAutoSync(false);
         // Keep the auth stream active just as the Files and Sync pages do.
         container.listen(syncControllerProvider, (_, _) {});
         return container;
       }
 
-      Future<void> sync(ProviderContainer c) async {
-        await c.read(syncControllerProvider.notifier).syncNow();
-        final status = c.read(syncControllerProvider);
-        expect(status.phase, SyncPhase.idle, reason: status.message);
-        expect(status.lastSyncAt, isNotNull);
-        expect(status.pending, 0);
+      // Observe completion without invoking sync. A previous idle round
+      // cannot satisfy the wait for a new edit on disk.
+      Future<void> waitForSync(
+        ProviderContainer c,
+        bool Function() ready,
+      ) async {
+        final done = Completer<void>();
+        final subscription = c.listen(syncControllerProvider, (_, status) {
+          if (done.isCompleted) return;
+          if (status.phase == SyncPhase.error) {
+            done.completeError(StateError(status.message ?? 'Sync failed'));
+          } else if (status.phase == SyncPhase.idle &&
+              status.lastSyncAt != null &&
+              status.pending == 0 &&
+              ready()) {
+            done.complete();
+          }
+        }, fireImmediately: true);
+        try {
+          await done.future.timeout(const Duration(seconds: 40));
+        } finally {
+          subscription.close();
+        }
       }
 
       printOnFailure('Opening the desktop account and project');
@@ -75,7 +96,7 @@ void main() {
       source.parent.createSync();
       source.writeAsStringSync('first version');
       await controller.createWorkspaceFromFolder(project, 'minak');
-      await sync(mac);
+      await waitForSync(mac, () => true);
       printOnFailure('Discovering the desktop project from a second session');
       final phone = await device();
       final workspaces = phone.listen(
@@ -93,18 +114,36 @@ void main() {
             .connectAccountFolder(copy, workspaceId: id),
         WorkspaceKeyPhase.unlocked,
       );
-      await sync(phone);
+      final downloaded = File(p.join(copy, 'lib', 'main.dart'));
+      await waitForSync(
+        phone,
+        () =>
+            downloaded.existsSync() &&
+            downloaded.readAsStringSync() == 'first version',
+      );
+
+      printOnFailure('Capturing an external desktop edit');
+      final watching = Completer<void>();
+      mac.listen(workspaceCaptureProvider, (_, state) {
+        if (state.status.running && !watching.isCompleted) watching.complete();
+      }, fireImmediately: true);
+      await watching.future.timeout(const Duration(seconds: 10));
+      source.writeAsStringSync('desktop edit');
+      await waitForSync(
+        phone,
+        () => downloaded.readAsStringSync() == 'desktop edit',
+      );
       expect(
-        File(p.join(copy, 'lib', 'main.dart')).readAsStringSync(),
-        'first version',
+        (await mac.read(stackStateProvider.future)).undo.first.path,
+        'lib/main.dart',
       );
       printOnFailure('Sending an edit back to the desktop');
       await phone
           .read(coreServiceProvider)
           .execute(OperationRequest.edit('lib/main.dart', 'phone edit'));
-      await sync(phone);
-      await sync(mac);
-      expect(source.readAsStringSync(), 'phone edit');
+      await waitForSync(mac, () => source.readAsStringSync() == 'phone edit');
+      expect(mac.read(syncControllerProvider).unreadConflicts, isEmpty);
+      expect(phone.read(syncControllerProvider).unreadConflicts, isEmpty);
     },
     skip: env['CV_LIVE_FOLDER_ONLY'] == '1' && env['CV_LIVE_SUPABASE'] == '1'
         ? null

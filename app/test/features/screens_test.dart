@@ -351,7 +351,8 @@ void main() {
       expect(c.read(workspaceKeyProvider), WorkspaceKeyPhase.unlocked);
       expect(repo.server.workspaceNames.values.single, 'minak');
       expect(repo.server.envelopes, hasLength(1));
-      await tester.go(c, AppRoutes.sync);
+      await tester.tapAndSettle(find.byType(PopupMenuButton<String>));
+      await tester.tapAndSettle(find.text('Your workspaces'));
       expect(find.text('minak'), findsOneWidget);
       expect(find.text('owner · open here'), findsOneWidget);
     },

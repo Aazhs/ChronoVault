@@ -4,7 +4,9 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'package:chronovault/app/app.dart';
 import 'package:chronovault/app/providers.dart';
+import 'package:chronovault/app/workspace_capture.dart';
 import 'package:chronovault/cloud/cloud_models.dart';
 import 'package:chronovault/cloud/cloud_providers.dart';
 import 'package:chronovault/cloud/fake_cloud_repository.dart';
@@ -12,12 +14,23 @@ import 'package:chronovault/core/contracts/contracts.dart';
 import 'package:chronovault/core/ffi/ffi_core_service.dart';
 import 'package:chronovault/security/account_key.dart';
 import 'package:chronovault/security/workspace_key.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
+// Simulate a suspended phone that missed the Realtime insert entirely.
+class _SilentClient extends FakeCloudRepository {
+  _SilentClient(super.server);
+
+  @override
+  Stream<void> remoteChanges(String workspaceId) => const Stream.empty();
+}
+
 void main() {
+  final binding = TestWidgetsFlutterBinding.ensureInitialized();
   const email = 'sync@example.test';
   const password = 'test password';
   late FakeCloudServer server;
@@ -192,6 +205,92 @@ void main() {
     await synced(second);
     expect(downloaded.readAsStringSync(), 'record this file');
     expect(server.workspaceNames, hasLength(2));
+  });
+
+  test('resume catches a missed external save without manual sync', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final a = FakeCloudRepository(server);
+    await a.signUp(email: email, password: password);
+    final desktop = device(a);
+    final project = folder('minak');
+    final source = File(p.join(project, 'main.dart'))..writeAsStringSync('old');
+    await desktop
+        .read(syncControllerProvider.notifier)
+        .createWorkspaceFromFolder(project, 'minak');
+    await synced(desktop);
+    final b = _SilentClient(server);
+    await b.signIn(email: email, password: password);
+    final phone = device(b);
+    phone.listen(syncLifecycleProvider, (_, _) {});
+    final copy = folder('phone');
+    await phone
+        .read(syncControllerProvider.notifier)
+        .connectAccountFolder(
+          copy,
+          workspaceId: desktop.read(linkedWorkspaceProvider),
+        );
+    await synced(phone);
+    final downloaded = File(p.join(copy, 'main.dart'));
+    expect(downloaded.readAsStringSync(), 'old');
+
+    void hide() {
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    }
+
+    void resume() {
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    }
+
+    addTearDown(
+      () => binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed),
+    );
+    hide();
+    // Start the independent desktop watcher after the simulated phone sleeps.
+    final watching = Completer<void>();
+    desktop.listen(workspaceCaptureProvider, (_, state) {
+      if (!watching.isCompleted && state.status.running) watching.complete();
+    });
+    await watching.future.timeout(const Duration(seconds: 10));
+    final uploaded = Completer<void>();
+    desktop.listen(syncControllerProvider, (_, state) {
+      if (!uploaded.isCompleted &&
+          server.operations.length == 2 &&
+          state.lastReport?.pushed == 1 &&
+          state.pending == 0 &&
+          state.phase == SyncPhase.idle) {
+        uploaded.complete();
+      }
+    });
+    source.writeAsStringSync('from editor');
+    await uploaded.future.timeout(const Duration(seconds: 15));
+    expect(
+      (await desktop.read(stackStateProvider.future)).undo.single.path,
+      'main.dart',
+    );
+    expect(downloaded.readAsStringSync(), 'old');
+
+    final prefs = phone.read(preferencesProvider);
+    await prefs.setAutoSync(false);
+    resume();
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(downloaded.readAsStringSync(), 'old');
+    hide();
+    await prefs.setAutoSync(true);
+    final received = Completer<void>();
+    phone.listen(syncControllerProvider, (_, state) {
+      if (!received.isCompleted &&
+          state.phase == SyncPhase.idle &&
+          state.lastReport?.imported == 1) {
+        received.complete();
+      }
+    });
+    resume();
+    await received.future.timeout(const Duration(seconds: 10));
+    expect(downloaded.readAsStringSync(), 'from editor');
   });
 
   test('sync an existing local folder without replacing its history', () async {

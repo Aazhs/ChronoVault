@@ -76,9 +76,13 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await repo.createWorkspace(id: 'a', name: 'Desktop');
+      await tester.pump(const Duration(seconds: 31));
+      await tester.pumpAndSettle();
+      expect(find.text('Desktop'), findsOneWidget);
       await repo.createWorkspace(id: 'b', name: 'Desktop');
-      expect(find.text('Desktop'), findsNothing);
+      expect(find.text('Desktop'), findsOneWidget);
       expect(tester.widget<Text>(find.text(email)).maxLines, 1);
       expect(tester.widget<Text>(find.textContaining('Device: ')).maxLines, 1);
       final refresh = find.byTooltip('Refresh workspaces');

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -500,10 +501,27 @@ class _CloudWorkspacesCard extends ConsumerStatefulWidget {
 
 class _CloudWorkspacesCardState extends ConsumerState<_CloudWorkspacesCard> {
   String? _opening;
+  late final Timer _refresh;
+
+  @override
+  void dispose() {
+    _refresh.cancel();
+    super.dispose();
+  }
 
   @override
   void initState() {
     super.initState();
+    // Membership changes are separate from the open project's file stream.
+    // Only poll while the user is looking at this list.
+    _refresh = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+          ModalRoute.isCurrentOf(context) == true &&
+          _opening == null &&
+          !ref.read(cloudWorkspacesProvider).isLoading) {
+        ref.invalidate(cloudWorkspacesProvider);
+      }
+    });
     // The Files title can keep the previous list alive across navigation.
     if (ref.read(cloudWorkspacesProvider).hasValue) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
