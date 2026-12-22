@@ -66,6 +66,7 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     core = _CaptureFake();
     prefs = InMemoryAppPreferences(onboardingDone: true, lastWorkspace: '/a');
+    await prefs.setCapturePreference('/a', CapturePreference.off);
     container = ProviderContainer(
       overrides: [
         preferencesProvider.overrideWithValue(prefs),
@@ -122,6 +123,7 @@ void main() {
       container.read(routerProvider).go(AppRoutes.workspace);
       await tester.pumpAndSettle();
       expect(core.calls.last, 'resume');
+      await prefs.setCapturePreference('/b', CapturePreference.off);
       await container.read(workspaceRootProvider.notifier).select('/b');
       await tester.pumpAndSettle();
       expect(core.calls.last, 'stop');

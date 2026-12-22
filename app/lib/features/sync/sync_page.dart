@@ -60,6 +60,7 @@ class SyncPage extends ConsumerWidget {
               _StatusCard(state: sync),
             if (sync.unreadConflicts.isNotEmpty) _ConflictCard(state: sync),
           ],
+          _CloudWorkspacesCard(linked: linked),
           ExpansionTile(
             key: ValueKey((linked, user.id, sync.phase == SyncPhase.locked)),
             title: const Text('Advanced settings'),
@@ -75,7 +76,6 @@ class SyncPage extends ConsumerWidget {
                   SyncReportCard(report: sync.lastReport!, state: sync),
                 _MembersCard(workspaceId: linked),
               ],
-              _CloudWorkspacesCard(linked: linked),
             ],
           ),
         ],
@@ -491,10 +491,10 @@ class _CloudWorkspacesCard extends ConsumerWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const ListTile(
-          title: Text('Folders in your account'),
+          title: Text('Your workspaces'),
           subtitle: Text(
-            'Open one on this device to download its history and files into '
-            'a new, empty folder.',
+            'Open any workspace on this device to see the same files and '
+            'history as your other devices.',
           ),
         ),
         list.when(

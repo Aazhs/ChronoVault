@@ -109,7 +109,7 @@ class SharedPreferencesAppPreferences implements AppPreferences {
   CapturePreference capturePreference(String root) {
     final name = _prefs.getString('capture:$root');
     return CapturePreference.values.where((v) => v.name == name).firstOrNull ??
-        CapturePreference.off;
+        CapturePreference.enabled;
   }
 
   @override
@@ -160,7 +160,7 @@ class InMemoryAppPreferences implements AppPreferences {
   final _capture = <String, CapturePreference>{};
   @override
   CapturePreference capturePreference(String root) =>
-      _capture[root] ?? CapturePreference.off;
+      _capture[root] ?? CapturePreference.enabled;
   @override
   Future<void> setCapturePreference(
     String root,
