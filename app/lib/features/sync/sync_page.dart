@@ -96,11 +96,17 @@ class _AccountTile extends ConsumerWidget {
   const _AccountTile({required this.user});
   final CloudUser user;
 
+  Widget _detail(String text) => Tooltip(
+    message: text,
+    excludeFromSemantics: true,
+    child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis),
+  );
+
   @override
   Widget build(BuildContext context, WidgetRef ref) => ListTile(
     leading: const CircleAvatar(child: Icon(Icons.person_outline)),
-    title: Text(user.email ?? 'Signed in'),
-    subtitle: Text('Device: ${deviceName()} (${devicePlatform()})'),
+    title: _detail(user.email ?? 'Signed in'),
+    subtitle: _detail('Device: ${deviceName()} (${devicePlatform()})'),
     trailing: TextButton(
       onPressed: () => runCoreAction(
         context,
@@ -522,10 +528,7 @@ class _CloudWorkspacesCardState extends ConsumerState<_CloudWorkspacesCard> {
                 : () => ref.invalidate(cloudWorkspacesProvider),
             icon: const Icon(Icons.refresh),
           ),
-          subtitle: const Text(
-            'Open any workspace on this device to see the same files and '
-            'history as your other devices.',
-          ),
+          subtitle: const Text('Open a project to sync its files and history.'),
         ),
         if (list.isRefreshing) const LinearProgressIndicator(),
         list.when(

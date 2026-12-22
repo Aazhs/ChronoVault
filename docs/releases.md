@@ -28,7 +28,7 @@ a debug build to switch keys can erase local data and credentials. Verify your
 backups and recovery access before migrating. After any update, reopen a
 workspace and confirm your history is available.
 
-The Android release certificate from v1.0.4 onward has SHA-256 fingerprint
+The Android release certificate from v1.0.5 onward has SHA-256 fingerprint
 `eab4c1ead5665447060aa6c95e2005e52e0645d8331943542fd7ae5ff667723d`.
 The workflow verifies it for every public APK. Android may reject updates
 from earlier debug builds because they used temporary signing keys.
