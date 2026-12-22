@@ -297,6 +297,7 @@ class _FileTree {
   factory _FileTree.fromFiles(Iterable<WorkspaceFile> files) {
     final root = _FileTreeNode.folder('');
     for (final file in files) {
+      if (_isGeneratedPath(file.path)) continue;
       var parent = root;
       final parts = file.path.split('/');
       for (var i = 0; i < parts.length - 1; i++) {
@@ -324,6 +325,24 @@ class _FileTree {
 
     sort(root);
     return _FileTree(root);
+  }
+
+  static bool _isGeneratedPath(String path) {
+    const generated = {
+      '.cache',
+      '.dart_tool',
+      '.git',
+      '.gradle',
+      'build',
+      'DerivedData',
+      'node_modules',
+      'Pods',
+      'target',
+      '__pycache__',
+    };
+    final parts = path.split('/');
+    if (parts.any(generated.contains)) return true;
+    return p.posix.basename(path) == '.DS_Store';
   }
 
   List<_FileTreeRow> rows({
