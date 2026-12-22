@@ -94,9 +94,11 @@ void main() {
     'workspace creates a file and lists it after leaving the editor',
     (tester) async {
       final c = await tester.start();
-      for (final name in ['README.md', 'todo.md', 'hello.txt']) {
+      for (final name in ['README.md', 'notes', 'src']) {
         expect(find.text(name), findsOneWidget);
       }
+      await tester.tapAndSettle(find.text('notes'));
+      expect(find.text('todo.md'), findsOneWidget);
       await tester.tapAndSettle(find.text('New file'));
       await tester.enterText(
         find.descendant(
