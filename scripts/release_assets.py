@@ -45,7 +45,7 @@ def stage(source, destination, tag, repository):
     names = list(DESKTOP)
     if any((source / name).exists() for name in ANDROID):
         names.extend(ANDROID)
-        android = "Most Android phones use arm64-v8a. Starting with v1.0.4, APKs use a consistent release signing key. Android may reject an update from an older debug build. Back up local files and verify cloud access before removing any existing installation."
+        android = "Most Android phones use arm64-v8a. Starting with v1.0.5, APKs use a consistent release signing key. Android may reject an update from an older debug build. Back up local files and verify cloud access before removing any existing installation."
     else:
         android = "No signed Android update is available for this build."
     destination.mkdir()

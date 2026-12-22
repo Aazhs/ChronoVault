@@ -56,7 +56,8 @@ void main() {
       final prefs = InMemoryAppPreferences(lastWorkspace: '/other');
       await prefs.setLinkedWorkspaceId(picker.root, 'old');
       final repo = FakeCloudRepository(FakeCloudServer());
-      await repo.signUp(email: 'me@example.test', password: 'test-password');
+      final email = '${'project' * 8}@example.test';
+      await repo.signUp(email: email, password: 'test-password');
       await repo.createWorkspace(id: 'old', name: 'Original');
       final sync = _Sync();
       await tester.pumpWidget(
@@ -78,7 +79,11 @@ void main() {
       await repo.createWorkspace(id: 'a', name: 'Desktop');
       await repo.createWorkspace(id: 'b', name: 'Desktop');
       expect(find.text('Desktop'), findsNothing);
-      await tester.tap(find.byTooltip('Refresh workspaces'));
+      expect(tester.widget<Text>(find.text(email)).maxLines, 1);
+      expect(tester.widget<Text>(find.textContaining('Device: ')).maxLines, 1);
+      final refresh = find.byTooltip('Refresh workspaces');
+      expect(refresh.hitTestable(), findsOneWidget);
+      await tester.tap(refresh);
       await tester.pumpAndSettle();
       expect(find.text('Desktop'), findsNWidgets(2));
       Future<String> open(String id) async {
