@@ -34,7 +34,7 @@ contains the most recent error code and message. A new start resets counters.
 | `debounce_ms` | 500 | Quiet period per path, zero allowed |
 | `rescan_interval_ms` | 60000 | Recheck content even when size and modification time match |
 | `max_file_bytes` | 33554432 | Skip larger files, checked before allocating the read buffer |
-| `max_files_per_poll` | 64 | Maximum number of due paths processed per pass, oldest deadlines first |
+| `max_files_per_poll` | 64 | Maximum number of due paths processed per pass, new edits before background checks, then oldest deadlines first |
 
 Use unsigned integers. Limits must be positive. Intervals are capped at one
 day. The rescan interval must exceed the debounce time and be at least the
@@ -55,7 +55,7 @@ polls may coalesce. A rename is captured as a delete and a create.
 
 The watcher skips symlinks, the private state directory, `.chronovault`,
 `.DS_Store`, `.cvtmp-*`, editor backups, swap files, and temporary or partial
-downloads. The capture layer validates paths again and checks against the
+downloads. Fresh imports and watcher scans also skip Git metadata and common build and dependency directories. The capture layer validates paths again and checks against the
 current head. Engine writes that already match history produce no operation.
 A missing file triggers deletion only after a removal event for a previously
 observed file. A missing historical blob prevents an undoable edit or deletion

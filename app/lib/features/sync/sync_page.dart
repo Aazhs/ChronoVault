@@ -1,3 +1,10 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart'
+    show kIsWeb, defaultTargetPlatform, TargetPlatform;
+import 'package:path/path.dart' as p;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +16,7 @@ import '../../cloud/cloud_providers.dart';
 import '../../cloud/sync_engine.dart';
 import '../../l10n/app_localizations.dart';
 import '../common/core_ui.dart';
+import 'account_access.dart';
 import 'workspace_key_card.dart';
 
 /// Route `/sync` (CV-10): account, workspace linking and membership, device
@@ -51,6 +59,7 @@ class SyncPage extends ConsumerWidget {
         children: [
           _AccountTile(user: user),
           const Divider(),
+          _CloudWorkspacesCard(key: ValueKey(user.id), linked: linked),
           if (linked == null)
             const _LinkCard()
           else ...[
@@ -60,24 +69,18 @@ class SyncPage extends ConsumerWidget {
               _StatusCard(state: sync),
             if (sync.unreadConflicts.isNotEmpty) _ConflictCard(state: sync),
           ],
-          _CloudWorkspacesCard(linked: linked),
-          ExpansionTile(
-            key: ValueKey((linked, user.id, sync.phase == SyncPhase.locked)),
-            title: const Text('Advanced settings'),
-            subtitle: Text(
-              linked == null
-                  ? 'Open a folder from another device'
-                  : 'Recovery, sharing and other folders',
-            ),
-            children: [
-              if (linked != null) ...[
+          if (linked != null)
+            ExpansionTile(
+              key: ValueKey((linked, user.id, sync.phase == SyncPhase.locked)),
+              title: const Text('Advanced settings'),
+              subtitle: const Text('Recovery and sharing'),
+              children: [
                 if (sync.phase != SyncPhase.locked) const WorkspaceKeyCard(),
                 if (sync.lastReport != null)
                   SyncReportCard(report: sync.lastReport!, state: sync),
                 _MembersCard(workspaceId: linked),
               ],
-            ],
-          ),
+            ),
         ],
       );
     }
@@ -480,23 +483,51 @@ class _MembersCard extends ConsumerWidget {
   }
 }
 
-class _CloudWorkspacesCard extends ConsumerWidget {
-  const _CloudWorkspacesCard({required this.linked});
+class _CloudWorkspacesCard extends ConsumerStatefulWidget {
+  const _CloudWorkspacesCard({super.key, required this.linked});
   final String? linked;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_CloudWorkspacesCard> createState() =>
+      _CloudWorkspacesCardState();
+}
+
+class _CloudWorkspacesCardState extends ConsumerState<_CloudWorkspacesCard> {
+  String? _opening;
+
+  @override
+  void initState() {
+    super.initState();
+    // The Files title can keep the previous list alive across navigation.
+    if (ref.read(cloudWorkspacesProvider).hasValue) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) ref.invalidate(cloudWorkspacesProvider);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final linked = widget.linked;
     final list = ref.watch(cloudWorkspacesProvider);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const ListTile(
-          title: Text('Your workspaces'),
-          subtitle: Text(
+        ListTile(
+          title: const Text('Your workspaces'),
+          trailing: IconButton(
+            tooltip: 'Refresh workspaces',
+            onPressed: list.isLoading
+                ? null
+                : () => ref.invalidate(cloudWorkspacesProvider),
+            icon: const Icon(Icons.refresh),
+          ),
+          subtitle: const Text(
             'Open any workspace on this device to see the same files and '
             'history as your other devices.',
           ),
         ),
+        if (list.isRefreshing) const LinearProgressIndicator(),
         list.when(
           loading: () => const LinearProgressIndicator(),
           error: (e, _) => ErrorState(
@@ -521,8 +552,13 @@ class _CloudWorkspacesCard extends ConsumerWidget {
                         trailing: w.id == linked
                             ? null
                             : TextButton(
-                                onPressed: () => _openHere(context, ref, w),
-                                child: const Text('Open on this device'),
+                                key: ValueKey('open-workspace-${w.id}'),
+                                onPressed: _opening == null
+                                    ? () => _openHere(w)
+                                    : null,
+                                child: Text(
+                                  _opening == w.id ? 'Opening…' : 'Open',
+                                ),
                               ),
                       ),
                   ],
@@ -532,20 +568,43 @@ class _CloudWorkspacesCard extends ConsumerWidget {
     );
   }
 
-  Future<void> _openHere(
-    BuildContext context,
-    WidgetRef ref,
-    CloudWorkspace w,
-  ) async {
-    await runCoreAction(context, () async {
-      final picker = ref.read(workspacePickerProvider);
-      final folder = picker.canPickFolder
-          ? await picker.pickFolder()
-          : await picker.defaultWorkspace();
-      if (folder == null || !context.mounted) return;
-      await ref
-          .read(syncControllerProvider.notifier)
-          .connectAccountFolder(folder, workspaceId: w.id);
-    });
+  Future<void> _openHere(CloudWorkspace w) async {
+    if (_opening != null) return;
+    setState(() => _opening = w.id);
+    try {
+      await runCoreAction(context, () async {
+        if (!await ensureAccountAccess(context, ref, workspaceId: w.id) ||
+            !mounted) {
+          return;
+        }
+        final picker = ref.read(workspacePickerProvider);
+        final prefs = ref.read(preferencesProvider);
+        final String? folder;
+        if (picker.canPickFolder &&
+            defaultTargetPlatform != TargetPlatform.android &&
+            defaultTargetPlatform != TargetPlatform.iOS) {
+          folder = await picker.pickFolder();
+        } else {
+          final root = await picker.defaultWorkspace();
+          if (prefs.linkedWorkspaceId(root) == w.id) {
+            folder = root;
+          } else {
+            // A sibling keeps downloaded files outside the default sync tree.
+            final key = sha256.convert(utf8.encode(w.id));
+            folder = p.join(p.dirname(root), 'ChronoVault-$key');
+            if (!kIsWeb) await Directory(folder).create(recursive: true);
+          }
+        }
+        if (folder == null || !mounted) return;
+        final phase = await ref
+            .read(syncControllerProvider.notifier)
+            .connectAccountFolder(folder, workspaceId: w.id);
+        if (mounted && phase == WorkspaceKeyPhase.unlocked) {
+          GoRouter.maybeOf(context)?.go(AppRoutes.workspace);
+        }
+      });
+    } finally {
+      if (mounted) setState(() => _opening = null);
+    }
   }
 }

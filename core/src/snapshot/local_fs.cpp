@@ -9,8 +9,8 @@ namespace chronovault {
 
 namespace fs = std::filesystem;
 
-LocalWorkspaceFs::LocalWorkspaceFs(fs::path root, std::set<std::string> ignored_names)
-    : root_(std::move(root)), ignored_(std::move(ignored_names)) {}
+LocalWorkspaceFs::LocalWorkspaceFs(fs::path root, std::set<std::string> ignored_names, IgnoreEntry ignore)
+    : root_(std::move(root)), ignored_(std::move(ignored_names)), ignore_(ignore) {}
 
 bool LocalWorkspaceFs::exists(std::string_view path) const {
     auto p = resolve_in_workspace(root_, path);
@@ -82,11 +82,10 @@ Result<std::vector<FileEntry>> LocalWorkspaceFs::list_files() const {
 }
 
 Result<std::vector<FileEntry>> LocalWorkspaceFs::scan_files(const LongOpContext& ctx) const {
-    return scan_files(ctx, nullptr, false);
+    return scan_files(ctx, false);
 }
 
-Result<std::vector<FileEntry>> LocalWorkspaceFs::scan_files(const LongOpContext& ctx,
-                                                           bool (*ignore)(std::string_view), bool skip_links) const {
+Result<std::vector<FileEntry>> LocalWorkspaceFs::scan_files(const LongOpContext& ctx, bool skip_links) const {
     CV_RETURN_IF_ERROR(ctx.check_cancel());
     std::error_code ec;
     if (!fs::is_directory(root_, ec))
@@ -104,7 +103,7 @@ Result<std::vector<FileEntry>> LocalWorkspaceFs::scan_files(const LongOpContext&
         auto lst = it->symlink_status(e2);
         if (e2) continue;
         bool skip_name = ignored_.count(name) > 0 || name.rfind(detail::kTempPrefix, 0) == 0;
-        if (skip_name || (ignore && ignore(name))) {
+        if (skip_name || (ignore_ && ignore_(name, fs::is_directory(lst)))) {
             if (fs::is_directory(lst)) it.disable_recursion_pending();
             continue;
         }

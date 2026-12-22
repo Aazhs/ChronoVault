@@ -124,11 +124,19 @@ class SupabaseCloudRepository implements CloudRepository {
   Future<void> createAccountWorkspace(
     String member,
     String id,
-    String envelope,
-  ) => _guard(() async {
+    String envelope, {
+    String? folderName,
+  }) => _guard(() async {
     await client.rpc(
-      'create_account_workspace',
-      params: {'member': member, 'ws': id, 'wrapped_key': envelope},
+      folderName == null
+          ? 'create_account_workspace'
+          : 'create_folder_workspace',
+      params: {
+        'member': member,
+        'ws': id,
+        'wrapped_key': envelope,
+        'folder_name': ?folderName,
+      },
     );
   });
 

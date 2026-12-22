@@ -61,9 +61,17 @@ The shell (`lib/app/shell/`) shows a `NavigationRail` at widths >= 840 dp and a 
 
 All pages listed above are implemented. Shared building blocks live in `features/common/core_ui.dart`: `AsyncBody`, error and empty states, `runCoreAction` (which maps `CoreException` to snackbars and keeps cancellation silent), `runWithProgress` (a modal dialog showing native progress events with a Cancel button), `UndoRedoButtons`, and the app-wide `CoreShortcuts` (Cmd/Ctrl+Z, Cmd/Ctrl+Shift+Z, Ctrl+Y). Cloud and AI review are described in [cloud.md](cloud.md).
 
+## Sync a project folder
+
+Sign in on both devices. On desktop, choose **Files → New workspace from folder**, pick the project folder and confirm its name. For the folder already open, use **Files → ⋮ → Sync this folder**. Each project has its own history and encrypted key. Creating another project leaves your default workspace in place.
+
+On the phone, choose **Sync → Your workspaces → Open** beside the project. Refresh the list if it was open during creation. Each project downloads into its own app folder. A restored sign-in may ask you to confirm your password the first time you open a new project. Legacy workspaces without an account key may still need their recovery key.
+
+The app tracks the open workspace. Yellow upload icons mark pending changes, including changes inside collapsed folders. Red icons mark failed queue entries. The initial scan and watcher skip Git metadata, common build and dependency directories, symbolic links and temporary files. They do not interpret a project's custom `.gitignore` rules.
+
 ## External file capture (CV-18)
 
-Choose **Settings → Workspace → Record external saves** to capture external creates, edits and deletions for the selected folder. Capture starts off for each folder. The setting and a manual pause are saved locally per folder. **Pause capture** keeps the worker and its pending paths. **Resume capture** requests a rescan. Switching off stops the worker and drops pending events. A later start cannot infer deletions that occurred while stopped. Captured saves become ordinary undoable operations and follow the usual cloud sync settings.
+Choose **Settings → Workspace → Record external saves** to capture external creates, edits and deletions for the selected folder. Capture starts on for new folders. The setting and a manual pause are saved locally per folder. **Pause capture** keeps the worker and its pending paths. **Resume capture** requests a rescan. Switching off stops the worker and drops pending events. A later start cannot infer deletions that occurred while stopped. Captured saves become ordinary undoable operations and follow the usual cloud sync settings.
 
 `workspaceCaptureProvider` in `lib/app/workspace_capture.dart` owns one controller per open workspace session. The app listens across route changes. A locked encrypted store waits for unlock. Changing folders, closing the store or disposing the app tears down the listener and polling timer. The native engine joins the worker on close. Unsupported libraries and the demo core leave the control disabled.
 
@@ -77,7 +85,7 @@ The [native watcher](core/capture.md) enforces scope, symlink checks, debounce a
 | Maximum file size | 32 MiB | 8 MiB |
 | Maximum files per poll | 64 | 16 |
 
-The app pauses capture while hidden or suspended and resumes on return unless manually paused. On mobile, losing focus also pauses capture. Desktop capture continues while a different editor has focus. No background service runs while the OS suspends the app.
+Desktop capture continues when minimized or when another editor has focus. On mobile, capture pauses when the app loses focus and resumes on return unless manually paused. No background service runs while the OS suspends the app.
 
 Run `flutter test test/features/workspace_capture_test.dart test/core/ffi_core_service_test.dart` from `app/` for controller and native watcher coverage.
 

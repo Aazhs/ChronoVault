@@ -10,6 +10,7 @@ import 'package:chronovault/cloud/cloud_providers.dart';
 import 'package:chronovault/cloud/fake_cloud_repository.dart';
 import 'package:chronovault/cloud/sync_engine.dart';
 import 'package:chronovault/core/contracts/contracts.dart';
+import 'package:chronovault/features/onboarding/workspace_picker.dart';
 import 'package:chronovault/features/sync/sync_page.dart';
 import 'package:chronovault/l10n/app_localizations.dart';
 import 'package:chronovault/core/factory/core_factory.dart';
@@ -33,6 +34,15 @@ class _PendingSync extends SyncController {
   }) => pending.future;
 }
 
+class _ProjectPicker implements WorkspacePicker {
+  @override
+  bool get canPickFolder => true;
+  @override
+  Future<String> defaultWorkspace() async => '/demo';
+  @override
+  Future<String> pickFolder() async => '/projects/minak';
+}
+
 class _Reporter extends LocalLogCrashReporter {
   @override
   Future<String?> logPath() async => '/logs/crash.log';
@@ -48,11 +58,15 @@ extension on WidgetTester {
     addTearDown(view.reset);
     final container = ProviderContainer(
       overrides: [
+        workspacePickerProvider.overrideWithValue(_ProjectPicker()),
         preferencesProvider.overrideWithValue(
           InMemoryAppPreferences(onboardingDone: true, lastWorkspace: '/demo'),
         ),
         coreSelectionProvider.overrideWith((ref) {
-          final core = MockCoreService(stepDelay: Duration.zero);
+          final core = MockCoreService(
+            seedDemo: !allowAccountBootstrap,
+            stepDelay: Duration.zero,
+          );
           ref.onDispose(core.dispose);
           return CoreSelection(core, CoreBackend.mock, 'test');
         }),
@@ -319,8 +333,29 @@ void main() {
     await tester.pumpAndSettle();
     expect(c.read(linkedWorkspaceProvider), isNotNull);
     expect(find.text('Sync your files'), findsNothing);
-    expect(find.text('Up to date'), findsNothing);
+    expect(c.read(syncControllerProvider).lastSyncAt, isNotNull);
+    expect(find.text('Up to date'), findsOneWidget);
   });
+
+  testWidgets(
+    'create a named folder workspace from Files and find it on Sync',
+    (tester) async {
+      final c = await tester.start(AppRoutes.workspace, true);
+      final repo = c.read(cloudRepositoryProvider)! as FakeCloudRepository;
+      await repo.signUp(email: 'project@example.test', password: 'password');
+      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('New workspace from folder'));
+      expect(find.text('minak'), findsOneWidget);
+      await tester.tapAndSettle(find.text('Create workspace'));
+      expect(c.read(workspaceRootProvider), '/projects/minak');
+      expect(c.read(workspaceKeyProvider), WorkspaceKeyPhase.unlocked);
+      expect(repo.server.workspaceNames.values.single, 'minak');
+      expect(repo.server.envelopes, hasLength(1));
+      await tester.go(c, AppRoutes.sync);
+      expect(find.text('minak'), findsOneWidget);
+      expect(find.text('owner · open here'), findsOneWidget);
+    },
+  );
 
   testWidgets('setup, unlock, export and lock gate manual sync', (
     tester,
@@ -388,9 +423,8 @@ void main() {
           (await c.read(coreServiceProvider).workspaceInfo()).workspaceId;
       await repo.createWorkspace(id: ws, name: 'Existing');
       await tester.pumpAndSettle();
-      await c
-          .read(syncControllerProvider.notifier)
-          .linkCurrentWorkspace('Existing');
+      // Simulate a legacy, already linked workspace without a device key.
+      await c.read(linkedWorkspaceProvider.notifier).set(ws);
       await tester.pumpAndSettle();
       await tester.tapAndSettle(find.text('Unlock on this device'));
       expect(c.read(workspaceKeyProvider), WorkspaceKeyPhase.needsRecovery);

@@ -520,7 +520,7 @@ Result<std::unique_ptr<Workspace>> Workspace::open(
     auto store = FileContentStore::open(o.state_dir / "store", std::move(cipher));
     CV_RETURN_IF_ERROR(store);
     impl->store = std::move(*store);
-    impl->fs = std::make_unique<LocalWorkspaceFs>(o.root, ignored);
+    impl->fs = std::make_unique<LocalWorkspaceFs>(o.root, ignored, ignore_workspace_entry);
     auto lamport = sync::LamportClock::open(o.state_dir / "lamport");
     CV_RETURN_IF_ERROR(lamport);
     impl->lamport = std::move(*lamport);
@@ -601,7 +601,9 @@ Result<std::unique_ptr<Workspace>> Workspace::open(
 
     // A brand-new workspace adopts the files already in the folder as history.
     if (fresh) {
-        auto files = I.fs->list_files();
+        // Match the watcher's link policy. An in-tree alias can otherwise
+        // import a file under an excluded directory (e.g. compile_commands.json).
+        auto files = I.fs->scan_files({}, /*skip_links=*/true);
         CV_RETURN_IF_ERROR(files);
         for (const auto& f : *files) {
             auto bytes = I.fs->read(f.path);
@@ -900,7 +902,7 @@ Result<RestoreResult> Workspace::restore(const std::string& version_in, const st
         paths.insert(*p);
     } else {
         for (const auto& [p, h] : **target) paths.insert(p);
-        auto listed = I.fs->scan_files(ctx);
+        auto listed = I.fs->scan_files(ctx, /*skip_links=*/true);
         CV_RETURN_IF_ERROR(listed);
         for (const auto& f : *listed) paths.insert(f.path);
     }

@@ -41,11 +41,14 @@ abstract class CloudRepository {
   /// Only available following password authentication in this session.
   Future<AccountKey?> get accountKey;
 
+  /// Atomically create a workspace with its wrapped key. Without a folder
+  /// name this is the first-device bootstrap, which must be unique.
   Future<void> createAccountWorkspace(
     String member,
     String id,
-    String envelope,
-  );
+    String envelope, {
+    String? folderName,
+  });
   Future<String?> accountEnvelope(String member, String workspace);
 
   /// Creates `public.workspaces` with [id] = the core's workspace id, so every

@@ -43,7 +43,15 @@ cleanup() { for id in "${ids[@]:-}"; do [ -n "$id" ] && delete_user "$id"; done;
 trap cleanup EXIT
 
 a="cv-live-a-$run@example.com"; b="cv-live-b-$run@example.com"
-ids+=("$(create_user "$a")"); ids+=("$(create_user "$b")")
+ids+=("$(create_user "$a")")
+if [[ ${CV_LIVE_FOLDER_ONLY:-0} == 1 ]]; then
+  cd "$here/app"
+  env -u SUPABASE_SERVICE_ROLE_KEY -u SUPABASE_ACCESS_TOKEN \
+    CV_LIVE_SUPABASE=1 CV_LIVE_EMAIL_A="$a" CV_LIVE_PASSWORD="$pass" \
+    flutter test --no-pub test/cloud/live_folder_test.dart --reporter expanded
+  exit 0
+fi
+ids+=("$(create_user "$b")")
 
 cd "$here/app"
 CV_LIVE_SUPABASE=1 CV_LIVE_EMAIL_A="$a" CV_LIVE_EMAIL_B="$b" CV_LIVE_PASSWORD="$pass" \

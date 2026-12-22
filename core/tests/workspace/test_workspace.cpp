@@ -717,6 +717,37 @@ CV_TEST(portable_watcher_pause_rescan_limits_and_deletion) {
     CV_CHECK(d.ws->verify().ok());
 }
 
+CV_TEST(project_watcher_prioritizes_external_edits_over_content_checks) {
+    using namespace std::chrono_literals;
+    Device d;
+    for (auto name : {"a", "b", "c", "lib/main.dart"}) write_file(d.root() / name, "before");
+    for (auto name : {".git/HEAD", "app/.dart_tool/config", "build-debug/log", "app/build/product",
+                      "node_modules/package/index.js", "ios/Pods/dep", "target/release/output"})
+        write_file(d.root() / name, "ignored");
+    std::error_code ec;
+    fs::create_symlink(d.root() / "build-debug/log", d.root() / "alias", ec);
+    CV_REQUIRE(d.open().ok());
+    CV_CHECK_EQ(d.ws->sync_pending().size(), std::size_t{4});
+    CaptureOptions opts;
+    opts.debounce = 10ms;
+    opts.max_files_per_poll = 1;
+    AutoCapture capture(*d.ws, opts);
+    auto t = AutoCapture::Clock::time_point{};
+    CV_REQUIRE(capture.poll(t).ok());
+    CV_CHECK_EQ(capture.status().pending, std::size_t{4});
+    write_file(d.root() / "lib/main.dart", "after");
+    write_file(d.root() / "app/.gradle/cache", "ignored");
+    CV_REQUIRE(capture.poll(t + 10ms).ok());
+    CV_REQUIRE(capture.poll(t + 20ms).ok());
+    CV_REQUIRE(capture.status().captured == 1);
+    const auto stacks = d.ws->stack_state();
+    CV_REQUIRE(stacks.undo.size() == 1);
+    CV_CHECK_EQ(stacks.undo.front().path, "lib/main.dart");
+    CV_CHECK(stacks.undo.front().kind == OperationKind::edit);
+    CV_CHECK_EQ(d.ws->sync_pending().back().operation.id, stacks.undo.front().id);
+    CV_CHECK_EQ(capture.status().pending, std::size_t{2});
+}
+
 CV_TEST(watcher_rescans_do_not_starve_debounced_changes) {
     using namespace std::chrono_literals;
     Device d;
