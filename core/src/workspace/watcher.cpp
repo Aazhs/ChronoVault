@@ -10,19 +10,28 @@ namespace chronovault {
 
 using namespace std::chrono_literals;
 
+bool ignore_workspace_entry(std::string_view entry, bool directory) {
+    std::string name(entry);
+    // Temp names must also be excluded on case-insensitive volumes.
+    for (auto& c : name) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    if (directory && (name == ".cache" || name == ".dart_tool" || name == ".gradle" ||
+                      name == "build" || name == "builds" || name.starts_with("build-") ||
+                      name.starts_with("cmake-build-") || name == "deriveddata" ||
+                      name == "node_modules" || name == "pods" || name == "target" ||
+                      name == "__pycache__")) return true;
+    return name == ".git" || name == ".chronovault" || name == ".ds_store" || name == "thumbs.db" ||
+           name.starts_with(".cvtmp-") || name.starts_with("~$") || name.starts_with(".#") ||
+           name.ends_with('~') || name.ends_with(".swp") || name.ends_with(".swo") ||
+           name.ends_with(".tmp") || name.ends_with(".temp") || name.ends_with(".part") ||
+           name.ends_with(".crdownload") || (name.starts_with('#') && name.ends_with('#'));
+}
+
 namespace {
 
 bool ignored(std::string_view path) {
     while (!path.empty()) {
         auto slash = path.find('/');
-        std::string name(path.substr(0, slash));
-        // Temp names must also be excluded on case-insensitive volumes.
-        for (auto& c : name) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-        if (name == ".chronovault" || name == ".ds_store" || name.starts_with(".cvtmp-") ||
-            name.starts_with("~$") || name.starts_with(".#") || name.ends_with('~') ||
-            name.ends_with(".swp") || name.ends_with(".swo") || name.ends_with(".tmp") ||
-            name.ends_with(".temp") || name.ends_with(".part") || name.ends_with(".crdownload") ||
-            (name.starts_with('#') && name.ends_with('#'))) return true;
+        if (ignore_workspace_entry(path.substr(0, slash), slash != std::string_view::npos)) return true;
         if (slash == std::string_view::npos) break;
         path.remove_prefix(slash + 1);
     }
@@ -37,7 +46,7 @@ Result<std::vector<WatchEvent>> PollingWorkspaceWatcher::poll(const LocalWorkspa
     std::error_code ec;
     if (fs.root() == fs.root().root_path() || std::filesystem::canonical(fs.root(), ec) != fs.root() || ec)
         return Error{ErrorCode::path_outside_workspace, "watch root was removed or replaced"};
-    auto files = fs.scan_files(LongOpContext{&cancel, {}}, ignored, true);
+    auto files = fs.scan_files(LongOpContext{&cancel, {}}, true);
     CV_RETURN_IF_ERROR(files);
     std::map<std::string, Stamp> current;
     std::vector<WatchEvent> changes;
@@ -49,13 +58,14 @@ Result<std::vector<WatchEvent>> PollingWorkspaceWatcher::poll(const LocalWorkspa
         Stamp stamp{f.size, time};
         auto previous = known_.find(f.path);
         const bool unchanged = previous != known_.end() && previous->second == stamp;
-        if (full_scan || !unchanged) changes.push_back({f.path, false, unchanged});
+        if (full_scan || !unchanged) changes.push_back({f.path, false, !initialized_ || unchanged});
         current.emplace(f.path, stamp);
     }
     for (const auto& [path, stamp] : known_) {
         if (!current.contains(path)) changes.push_back({path, true});
     }
     known_ = std::move(current);
+    initialized_ = true;
     return changes;
 }
 
@@ -143,16 +153,17 @@ Status AutoCapture::poll(Clock::time_point now) {
             continue;
         }
         if (event.refresh_only && pending_.contains(event.path)) continue;
-        pending_[event.path] = {now + options_.debounce, event.removed};
+        pending_[event.path] = {now + options_.debounce, event.removed, event.refresh_only};
     }
 
-    // Process oldest deadlines first. Frequent rescans of a large tree
-    // must not starve paths near the end of the directory listing.
+    // Do not make a new save wait behind a whole project's initial content
+    // check. Within each group, preserve the oldest deadlines across rescans.
     std::vector<decltype(pending_)::iterator> ready;
     for (auto it = pending_.begin(); it != pending_.end(); ++it)
         if (it->second.due <= now) ready.push_back(it);
     const auto count = std::min(ready.size(), options_.max_files_per_poll);
     std::partial_sort(ready.begin(), ready.begin() + count, ready.end(), [](auto a, auto b) {
+        if (a->second.refresh_only != b->second.refresh_only) return !a->second.refresh_only;
         if (a->second.due != b->second.due) return a->second.due < b->second.due;
         return a->first < b->first;
     });

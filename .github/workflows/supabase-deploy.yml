@@ -2,6 +2,11 @@ name: Deploy Supabase
 
 on:
   workflow_dispatch:
+    inputs:
+      verify_folder_sync:
+        description: Check a named workspace with a temporary test account
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,3 +33,25 @@ jobs:
           # hosted changes need --yes in non-interactive runs.
           supabase db push --remote --yes
           supabase functions deploy review-version --remote="$SUPABASE_PROJECT_REF" --use-api --yes
+      - uses: subosito/flutter-action@v2
+        if: inputs.verify_folder_sync
+        with:
+          flutter-version: '3.50.3'
+      - name: Prepare the native client test
+        if: inputs.verify_folder_sync
+        working-directory: app
+        run: flutter pub get
+      - name: Verify an encrypted folder with two signed-in clients
+        if: inputs.verify_folder_sync
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: |
+          keys=$(supabase projects api-keys --remote="$SUPABASE_PROJECT_REF" --reveal -o json --yes)
+          admin=$(jq -er '.[] | select(.name == "service_role") | .api_key' <<< "$keys")
+          echo "::add-mask::$admin"
+          anon=$(jq -er '.[] | select(.name == "anon") | .api_key' <<< "$keys")
+          unset SUPABASE_ACCESS_TOKEN keys
+          SUPABASE_URL="https://$SUPABASE_PROJECT_REF.supabase.co" \
+            SUPABASE_ANON_KEY="$anon" SUPABASE_SERVICE_ROLE_KEY="$admin" \
+            CV_LIVE_FOLDER_ONLY=1 bash scripts/live_smoke.sh

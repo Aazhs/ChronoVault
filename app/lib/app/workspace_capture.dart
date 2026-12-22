@@ -103,11 +103,13 @@ class _Session {
   Timer? _timer;
   Future<void> _tail = Future.value();
 
-  // Desktop editors take focus away from ChronoVault during normal use.
+  // A desktop user may minimize ChronoVault while working in an editor.
   bool _active(AppLifecycleState? state) =>
       state == null ||
       state == AppLifecycleState.resumed ||
-      (!_mobile && state == AppLifecycleState.inactive);
+      (!_mobile &&
+          (state == AppLifecycleState.inactive ||
+              state == AppLifecycleState.hidden));
 
   WorkspaceCaptureState get view => WorkspaceCaptureState(
     available: true,

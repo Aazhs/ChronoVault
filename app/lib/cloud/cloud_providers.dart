@@ -38,9 +38,10 @@ class LinkedWorkspaceController extends Notifier<String?> {
   @override
   String? build() {
     final root = ref.watch(workspaceRootProvider);
-    return root == null
+    final prefs = ref.watch(preferencesProvider);
+    return root == null || prefs.syncStopped(root)
         ? null
-        : ref.watch(preferencesProvider).linkedWorkspaceId(root);
+        : prefs.linkedWorkspaceId(root);
   }
 
   Future<void> set(String? workspaceId) async {
@@ -137,8 +138,12 @@ class WorkspaceKeyController extends Notifier<WorkspaceKeyPhase> {
   @override
   WorkspaceKeyPhase build() {
     final member = ref.watch(cloudUserProvider.select((u) => u.value?.id));
-    final workspace = ref.watch(linkedWorkspaceProvider);
-    ref.watch(workspaceRootProvider);
+    final root = ref.watch(workspaceRootProvider);
+    final workspace =
+        ref.watch(linkedWorkspaceProvider) ??
+        (root == null
+            ? null
+            : ref.watch(preferencesProvider).linkedWorkspaceId(root));
     final storage = ref.watch(secureStoreProvider);
     ref.onDispose(() {
       _session++;
@@ -147,7 +152,22 @@ class WorkspaceKeyController extends Notifier<WorkspaceKeyPhase> {
     _store = member == null || workspace == null
         ? null
         : WorkspaceKeyStore(storage, member, workspace);
-    return _store == null ? WorkspaceKeyPhase.setup : WorkspaceKeyPhase.locked;
+    final store = _store;
+    if (store == null) return WorkspaceKeyPhase.setup;
+    unawaited(_restoreDeviceKey(store, _session));
+    return WorkspaceKeyPhase.locked;
+  }
+
+  Future<void> _restoreDeviceKey(WorkspaceKeyStore store, int session) async {
+    try {
+      final key = await store.read();
+      // Explicit lock, user changes and manual unlock supersede this read.
+      if (key == null || session != _session || !ref.mounted) return;
+      _key = key;
+      state = WorkspaceKeyPhase.unlocked;
+    } on CoreException {
+      // Leave the manual unlock and recovery actions available.
+    }
   }
 
   WorkspaceKey get unlockedKey =>
@@ -353,6 +373,10 @@ class SyncController extends Notifier<SyncState> {
     if (ws == null) return const SyncState(phase: SyncPhase.notLinked);
 
     if (keyPhase != WorkspaceKeyPhase.unlocked) {
+      // A stale link may itself prevent unlock after a cold start.
+      if (keyPhase == WorkspaceKeyPhase.locked && !_linking) {
+        _schedule(immediate: true);
+      }
       return const SyncState(phase: SyncPhase.locked);
     }
 
@@ -423,11 +447,45 @@ class SyncController extends Notifier<SyncState> {
     // lets a device repair a stale link left by an older build after restart.
     final core = ref.read(coreServiceProvider);
     if (core is EncryptedWorkspaceCore) {
-      final stateDir = await ref.read(stateDirResolverProvider)(root);
-      final stored = await core.storedWorkspace(stateDir);
-      if (stored != null && stored.workspaceId != ws) {
-        await _repairWorkspaceMismatch(root, ws);
-        _schedule(immediate: true);
+      final member = repo.currentUser!.id;
+      bool current() =>
+          ref.mounted &&
+          repo.currentUser?.id == member &&
+          ref.read(workspaceRootProvider) == root &&
+          ref.read(linkedWorkspaceProvider) == ws;
+      try {
+        final stateDir = await ref.read(stateDirResolverProvider)(root);
+        final stored = await core.storedWorkspace(stateDir);
+        if (!current() || _linking) return;
+        if (stored != null && stored.workspaceId != ws) {
+          if (!core.isOpen) {
+            // The encrypted local header is authoritative. Never discard
+            // unopened history or bind it to a different account.
+            final workspaces = await repo.listWorkspaces();
+            if (!current()) return;
+            if (!workspaces.any((w) => w.id == stored.workspaceId)) {
+              throw const CloudException(
+                'This folder belongs to another workspace. Sign in with its original account or open another workspace.',
+              );
+            }
+            await ref
+                .read(preferencesProvider)
+                .setLinkedWorkspaceId(root, stored.workspaceId);
+            if (!current()) return;
+            ref.invalidate(linkedWorkspaceProvider);
+            await ref.read(workspaceKeyProvider.notifier).unlock();
+          } else {
+            await _repairWorkspaceMismatch(root, ws);
+          }
+          return;
+        }
+      } on Object catch (error) {
+        if (current()) {
+          state = state.copyWith(
+            phase: SyncPhase.error,
+            message: describeSyncError(error),
+          );
+        }
         return;
       }
     }
@@ -483,8 +541,10 @@ class SyncController extends Notifier<SyncState> {
       final pending = (await core.workspaceInfo()).pendingCount;
       cancel.throwIfCancelled();
       final rejected = report.rejected.isNotEmpty;
+      final skipped = report.needsAttention;
+      final problem = rejected || skipped.isNotEmpty;
       state = state.copyWith(
-        phase: rejected ? SyncPhase.error : SyncPhase.idle,
+        phase: problem ? SyncPhase.error : SyncPhase.idle,
         pending: pending,
         lastSyncAt: DateTime.now(),
         lastReport: report,
@@ -492,8 +552,10 @@ class SyncController extends Notifier<SyncState> {
             ? 'The server refused ${report.rejected.length} change(s): '
                   '${report.rejected.first.code ?? 'error'}. They are kept on '
                   'this device.'
+            : skipped.isNotEmpty
+            ? 'Could not update ${skipped.length} file(s), including ${skipped.first}. Check local edits and the source device.'
             : null,
-        clearMessage: !rejected,
+        clearMessage: !problem,
         totalDelta:
             state.totalDelta + (report.deltaStats ?? const DeltaStats()),
         totalUploadedBytes: state.totalUploadedBytes + report.bytesUploaded,
@@ -555,6 +617,27 @@ class SyncController extends Notifier<SyncState> {
   Future<WorkspaceKeyPhase> connectAccountFolder(
     String folder, {
     String? workspaceId,
+  }) => _connect(folder, workspaceId: workspaceId);
+
+  /// An explicit project must never fall back to the account's default.
+  /// Re-selecting a known folder reopens its original history and key.
+  Future<WorkspaceKeyPhase> createWorkspaceFromFolder(
+    String folder,
+    String name,
+  ) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty || trimmed.runes.length > 200) {
+      throw const CloudException(
+        'Use a workspace name between 1 and 200 characters.',
+      );
+    }
+    return _connect(folder, folderName: trimmed);
+  }
+
+  Future<WorkspaceKeyPhase> _connect(
+    String folder, {
+    String? workspaceId,
+    String? folderName,
   }) async {
     final repo = _repo;
     final member = repo?.currentUser?.id;
@@ -606,7 +689,11 @@ class SyncController extends Notifier<SyncState> {
       final target =
           workspaceId ??
           linked ??
-          (known.contains(local) ? local : _defaultWorkspace(workspaces)?.id);
+          (known.contains(local)
+              ? local
+              : folderName == null
+              ? _defaultWorkspace(workspaces)?.id
+              : null);
       if (target != null && !known.contains(target)) {
         throw const CloudException(
           'This account cannot access the linked workspace.',
@@ -656,7 +743,12 @@ class SyncController extends Notifier<SyncState> {
         final envelope = await account.wrap(await store.setup());
         checkSession(previous);
         try {
-          await repo.createAccountWorkspace(member, id, envelope);
+          await repo.createAccountWorkspace(
+            member,
+            id,
+            envelope,
+            folderName: folderName,
+          );
         } on CloudException catch (e) {
           if (e.code == 'PGRST202' || e.code == '42883') {
             throw const CloudException(
@@ -676,6 +768,10 @@ class SyncController extends Notifier<SyncState> {
         await prefs.setLinkedWorkspaceId(folder, id);
         checkSession(previous);
       }
+      if (prefs.syncStopped(folder)) {
+        await prefs.setSyncStopped(folder, false);
+        checkSession(previous);
+      }
       if (folder != previous) {
         await ref.read(workspaceRootProvider.notifier).select(folder);
       }
@@ -693,8 +789,14 @@ class SyncController extends Notifier<SyncState> {
         // Wait until the core has reopened with the account workspace. This
         // closes the untouched local bootstrap before auto-sync can race in.
         ref.invalidate(coreSessionProvider);
-        await ref.read(coreSessionProvider.future);
+        if (!await ref.read(coreSessionProvider.future)) {
+          throw const CloudException(
+            'Could not open this folder. Try again from Sync.',
+          );
+        }
         checkSession(folder);
+        // The initial timer can fire while the native store is still opening.
+        if (prefs.autoSync) _schedule(immediate: true);
       }
       return phase;
     } finally {
@@ -703,60 +805,11 @@ class SyncController extends Notifier<SyncState> {
     }
   }
 
-  /// Creates the cloud workspace for the open folder and links it.
-  Future<void> linkCurrentWorkspace(String name) async {
-    final repo = _repo;
-    final member = repo?.currentUser?.id;
-    final root = ref.read(workspaceRootProvider);
-    if (repo == null || member == null || root == null || _linking) return;
-    _linking = true;
-    try {
-      final ready = await ref.read(coreSessionProvider.future);
-      final core = ref.read(coreServiceProvider);
-      // An unlinked encrypted store can be linked again without opening it
-      // in plaintext or issuing a replacement key.
-      if (!ready && core is EncryptedWorkspaceCore) {
-        final stateDir = await ref.read(stateDirResolverProvider)(root);
-        final stored = await core.storedWorkspace(stateDir);
-        if (stored != null &&
-            stored.encrypted &&
-            (await repo.listWorkspaces()).any(
-              (w) => w.id == stored.workspaceId,
-            )) {
-          await ref
-              .read(linkedWorkspaceProvider.notifier)
-              .set(stored.workspaceId);
-          return;
-        }
-        throw const CoreException(CoreErrorCode.cryptoError);
-      }
-      final info = await core.workspaceInfo();
-      final existing = await repo.listWorkspaces();
-      if (!existing.any((w) => w.id == info.workspaceId)) {
-        // Only the creator provisions a key. Joining or re-linking a workspace
-        // must never generate a replacement for a missing key.
-        final store = WorkspaceKeyStore(
-          ref.read(secureStoreProvider),
-          member,
-          info.workspaceId,
-        );
-        await store.setup();
-        if (repo.currentUser?.id != member) return;
-        await repo.createWorkspace(id: info.workspaceId, name: name);
-      }
-      if (repo.currentUser?.id != member ||
-          ref.read(workspaceRootProvider) != root) {
-        return;
-      }
-      await ref.read(linkedWorkspaceProvider.notifier).set(info.workspaceId);
-      ref.invalidate(cloudWorkspacesProvider);
-    } finally {
-      _linking = false;
-    }
-  }
-
   Future<void> unlink() async {
-    await ref.read(linkedWorkspaceProvider.notifier).set(null);
+    final root = ref.read(workspaceRootProvider);
+    if (root == null) return;
+    await ref.read(preferencesProvider).setSyncStopped(root, true);
+    if (ref.mounted) ref.invalidate(linkedWorkspaceProvider);
   }
 }
 
@@ -773,7 +826,11 @@ final accountSyncBootstrapProvider =
       final user = await ref.watch(cloudUserProvider.future);
       final root = ref.watch(workspaceRootProvider);
       final linked = ref.watch(linkedWorkspaceProvider);
-      if (repo == null || user == null || root == null || linked != null) {
+      if (repo == null ||
+          user == null ||
+          root == null ||
+          linked != null ||
+          ref.watch(preferencesProvider).syncStopped(root)) {
         return null;
       }
       return ref

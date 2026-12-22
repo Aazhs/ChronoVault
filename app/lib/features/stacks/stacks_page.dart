@@ -23,10 +23,12 @@ class StacksPage extends ConsumerWidget {
         onRetry: () => ref.invalidate(stackStateProvider),
         builder: (s) => LayoutBuilder(
           builder: (context, c) {
+            final wide = c.maxWidth >= 700;
             final undo = _StackColumn(
               title: 'Undo stack',
               icon: Icons.undo,
               items: s.undo,
+              scrollable: wide,
               emptyText: 'Nothing to undo',
               actionLabel: 'Undo top',
               onAction: s.canUndo
@@ -37,6 +39,7 @@ class StacksPage extends ConsumerWidget {
               title: 'Redo stack',
               icon: Icons.redo,
               items: s.redo,
+              scrollable: wide,
               emptyText: 'Nothing to redo',
               actionLabel: 'Redo top',
               onAction: s.canRedo
@@ -46,13 +49,12 @@ class StacksPage extends ConsumerWidget {
             final explainer = Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
               child: Text(
-                'Undo pops the top of the undo stack and records its inverse '
-                'as a new operation, then pushes it on the redo stack. A new '
-                'change clears the redo stack. History is never rewritten.',
+                'Newest changes appear first, including saves from other apps. '
+                'Undo keeps your history. A new edit clears Redo.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             );
-            if (c.maxWidth >= 700) {
+            if (wide) {
               return Column(
                 children: [
                   explainer,
@@ -82,6 +84,7 @@ class _StackColumn extends StatelessWidget {
     required this.title,
     required this.icon,
     required this.items,
+    required this.scrollable,
     required this.emptyText,
     required this.actionLabel,
     required this.onAction,
@@ -90,6 +93,7 @@ class _StackColumn extends StatelessWidget {
   final String title;
   final IconData icon;
   final List<OperationSummary> items;
+  final bool scrollable;
   final String emptyText;
   final String actionLabel;
   final VoidCallback? onAction;
@@ -107,11 +111,12 @@ class _StackColumn extends StatelessWidget {
             children: [
               Icon(icon),
               const SizedBox(width: 8),
-              Text(
-                '$title (${items.length})',
-                style: theme.textTheme.titleMedium,
+              Expanded(
+                child: Text(
+                  '$title (${items.length})',
+                  style: theme.textTheme.titleMedium,
+                ),
               ),
-              const Spacer(),
               FilledButton.tonal(onPressed: onAction, child: Text(actionLabel)),
             ],
           ),
@@ -125,25 +130,40 @@ class _StackColumn extends StatelessWidget {
               ),
               child: Text(emptyText, textAlign: TextAlign.center),
             ),
-          for (var i = 0; i < items.length; i++)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: Material(
-                color: i == 0
-                    ? theme.colorScheme.primaryContainer
-                    : theme.colorScheme.surfaceContainerHigh,
-                borderRadius: BorderRadius.circular(10),
-                child: ListTile(
-                  dense: true,
-                  leading: Icon(iconForKind(items[i].kind)),
-                  title: Text(describeSummary(items[i])),
-                  subtitle: Text(relativeTime(items[i].createdAt)),
-                  trailing: i == 0 ? const Text('TOP') : Text('${i + 1}'),
+          if (items.isNotEmpty)
+            if (scrollable)
+              Expanded(
+                child: ListView.builder(
+                  primary: false,
+                  itemCount: items.length,
+                  itemBuilder: (context, i) => _entry(theme, i),
                 ),
-              ),
-            ),
+              )
+            else
+              for (var i = 0; i < items.length; i++) _entry(theme, i),
         ],
       ),
     );
   }
+
+  Widget _entry(ThemeData theme, int i) => Padding(
+    padding: const EdgeInsets.only(bottom: 6),
+    child: Material(
+      color: i == 0
+          ? theme.colorScheme.primaryContainer
+          : theme.colorScheme.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(10),
+      child: ListTile(
+        dense: true,
+        leading: Icon(iconForKind(items[i].kind)),
+        title: Text(
+          describeSummary(items[i]),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
+        subtitle: Text(relativeTime(items[i].createdAt)),
+        trailing: i == 0 ? const Text('TOP') : Text('${i + 1}'),
+      ),
+    ),
+  );
 }

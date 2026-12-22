@@ -56,6 +56,8 @@ class SyncStatusChip extends ConsumerWidget {
                 '${s.pending} change(s) waiting to sync',
                 null,
               )
+            : s.lastSyncAt == null
+            ? (Icons.cloud_queue, 'Ready to sync', null)
             : (Icons.cloud_done_outlined, 'All changes synced', scheme.primary),
     };
     return IconButton(

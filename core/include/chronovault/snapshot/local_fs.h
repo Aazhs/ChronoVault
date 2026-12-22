@@ -20,8 +20,10 @@ public:
     /// Names (single path components) skipped by list_files().
     static std::set<std::string> default_ignored_names() { return {".chronovault", ".DS_Store"}; }
 
+    using IgnoreEntry = bool (*)(std::string_view name, bool directory);
     explicit LocalWorkspaceFs(std::filesystem::path root,
-                              std::set<std::string> ignored_names = default_ignored_names());
+                              std::set<std::string> ignored_names = default_ignored_names(),
+                              IgnoreEntry ignore = nullptr);
 
     const std::filesystem::path& root() const noexcept { return root_; }
 
@@ -35,13 +37,13 @@ public:
     /// ".cvtmp-*" temp files, directory symlinks and symlinks leaving the root.
     Result<std::vector<FileEntry>> list_files() const override;
     Result<std::vector<FileEntry>> scan_files(const LongOpContext& ctx) const override;
-    /// A watcher can prune temporary directories and skip all links.
-    Result<std::vector<FileEntry>> scan_files(const LongOpContext& ctx,
-                                              bool (*ignore)(std::string_view), bool skip_links) const;
+    /// Watchers skip all links, including links pointing inside the workspace.
+    Result<std::vector<FileEntry>> scan_files(const LongOpContext& ctx, bool skip_links) const;
 
 private:
     std::filesystem::path root_;
     std::set<std::string> ignored_;
+    IgnoreEntry ignore_;
 };
 
 } // namespace chronovault

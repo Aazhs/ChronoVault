@@ -15,6 +15,9 @@ namespace chronovault {
 
 class Workspace;
 
+/// Shared by initial adoption, workspace scans and external watcher hints.
+bool ignore_workspace_entry(std::string_view name, bool directory);
+
 struct WatchEvent {
     std::string path;  // canonical workspace-relative path
     bool removed = false;
@@ -39,6 +42,7 @@ public:
 private:
     using Stamp = std::pair<std::uint64_t, std::filesystem::file_time_type>;
     std::map<std::string, Stamp> known_;
+    bool initialized_ = false;
 };
 
 struct CaptureOptions {
@@ -79,6 +83,7 @@ private:
     struct Pending {
         Clock::time_point due;
         bool removed;
+        bool refresh_only;
     };
     void run() noexcept;
     void failed(const Error& error);

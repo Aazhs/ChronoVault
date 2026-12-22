@@ -106,16 +106,18 @@ class FakeCloudRepository implements CloudRepository {
   Future<void> createAccountWorkspace(
     String member,
     String id,
-    String envelope,
-  ) async {
+    String envelope, {
+    String? folderName,
+  }) async {
     server._check();
     if (_requireUser() != member ||
-        server.members.values.any((m) => m[member] == 'owner')) {
+        (folderName == null &&
+            server.members.values.any((m) => m[member] == 'owner'))) {
       throw const CloudException(
         'Account changed or already connected. Try again.',
       );
     }
-    await createWorkspace(id: id, name: 'My workspace');
+    await createWorkspace(id: id, name: folderName ?? 'My workspace');
     server.envelopes[(member, id)] = envelope;
   }
 

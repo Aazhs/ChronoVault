@@ -5,9 +5,32 @@ import 'package:path/path.dart' as p;
 import 'contracts/contracts.dart';
 import 'core_service.dart';
 
-/// Names the core never tracks (its own state dir when it lives inside the
-/// workspace, plus OS clutter).
-const _ignoredNames = {'.chronovault', '.DS_Store', 'Thumbs.db'};
+// Prune before traversing, matching the native workspace scanner.
+const _ignoredNames = {'.chronovault', '.ds_store', 'thumbs.db', '.git'};
+const _generatedDirectories = {
+  '.cache',
+  '.dart_tool',
+  '.gradle',
+  '.temp',
+  'build',
+  'builds',
+  'deriveddata',
+  'node_modules',
+  'pods',
+  'target',
+  '__pycache__',
+};
+
+bool _generatedDirectory(String name) =>
+    _generatedDirectories.contains(name) ||
+    name.startsWith('build-') ||
+    name.startsWith('cmake-build-');
+
+bool ignoredWorkspacePath(String path) {
+  final parts = path.toLowerCase().split('/');
+  return parts.any(_ignoredNames.contains) ||
+      parts.take(parts.length - 1).any(_generatedDirectory);
+}
 
 /// Validates a workspace-relative POSIX [path] with the same rules as the core
 /// (contracts: no leading `/`, no `\`, no drive prefix, no empty, `.` or `..`
@@ -47,18 +70,27 @@ Future<List<WorkspaceFile>> listWorkspaceFiles(
   final normalizedState = stateDir == null ? null : p.normalize(stateDir);
   final out = <WorkspaceFile>[];
   try {
-    await for (final entity in dir.list(recursive: true, followLinks: false)) {
-      if (entity is! File) continue;
-      final rel = p.relative(entity.path, from: root);
-      final parts = p.split(rel);
-      if (parts.any(_ignoredNames.contains)) continue;
-      if (normalizedState != null &&
-          (p.isWithin(normalizedState, entity.path) ||
-              p.equals(normalizedState, entity.path))) {
-        continue;
+    final pending = [dir];
+    while (pending.isNotEmpty) {
+      await for (final entity in pending.removeLast().list(
+        followLinks: false,
+      )) {
+        final name = p.basename(entity.path).toLowerCase();
+        if (_ignoredNames.contains(name) ||
+            (normalizedState != null &&
+                p.equals(normalizedState, entity.path))) {
+          continue;
+        }
+        if (entity is Directory) {
+          if (!_generatedDirectory(name)) {
+            pending.add(entity);
+          }
+        } else if (entity is File) {
+          final rel = p.relative(entity.path, from: root);
+          final stat = await entity.stat();
+          out.add(WorkspaceFile(path: p.split(rel).join('/'), size: stat.size));
+        }
       }
-      final stat = await entity.stat();
-      out.add(WorkspaceFile(path: parts.join('/'), size: stat.size));
     }
   } on FileSystemException catch (e) {
     throw CoreException(CoreErrorCode.ioError, e.message);

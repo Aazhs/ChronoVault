@@ -142,6 +142,84 @@ void main() {
     },
   );
 
+  test('a named project opens on a second device beside the default', () async {
+    final a = FakeCloudRepository(server);
+    await a.signUp(email: email, password: password);
+    final first = device(a);
+    final desktop = first.read(syncControllerProvider.notifier);
+    final original = folder('default');
+    await desktop.connectAccountFolder(original);
+    await synced(first);
+    final initialId = first.read(linkedWorkspaceProvider)!;
+    final source = folder('minak');
+    final file = File(p.join(source, 'lib', 'main.dart'));
+    file.parent.createSync();
+    file.writeAsStringSync('record this file');
+    await desktop.createWorkspaceFromFolder(source, ' minak ');
+    await synced(first);
+    final id = first.read(linkedWorkspaceProvider)!;
+    expect(id, isNot(initialId));
+    expect(server.workspaceNames[id], 'minak');
+    expect(server.envelopes, hasLength(2));
+    expect(
+      first.read(preferencesProvider).linkedWorkspaceId(original),
+      initialId,
+    );
+    expect(first.read(syncControllerProvider).pending, 0);
+
+    final b = FakeCloudRepository(server);
+    await b.signIn(email: email, password: password);
+    final second = device(b);
+    final phone = second.read(syncControllerProvider.notifier);
+    final home = folder('home');
+    await phone.connectAccountFolder(home);
+    await synced(second);
+    expect(second.read(linkedWorkspaceProvider), initialId);
+    final project = (await second.read(cloudWorkspacesProvider.future))
+        .singleWhere((w) => w.name == 'minak');
+    final copy = folder('phone');
+    expect(
+      await phone.connectAccountFolder(copy, workspaceId: project.id),
+      WorkspaceKeyPhase.unlocked,
+    );
+    await synced(second);
+    final downloaded = File(p.join(copy, 'lib', 'main.dart'));
+    expect(downloaded.readAsStringSync(), 'record this file');
+    expect(File(p.join(home, 'lib', 'main.dart')).existsSync(), isFalse);
+    await phone.connectAccountFolder(home, workspaceId: initialId);
+    await synced(second);
+    await phone.connectAccountFolder(copy, workspaceId: project.id);
+    await synced(second);
+    expect(downloaded.readAsStringSync(), 'record this file');
+    expect(server.workspaceNames, hasLength(2));
+  });
+
+  test('sync an existing local folder without replacing its history', () async {
+    final repo = FakeCloudRepository(server);
+    await repo.signUp(email: email, password: password);
+    final c = device(repo);
+    final root = folder('existing');
+    await c.read(workspaceRootProvider.notifier).select(root);
+    await c.read(coreSessionProvider.future);
+    final core = c.read(coreServiceProvider);
+    await core.execute(OperationRequest.create('README.md', 'local'));
+    final before = await core.workspaceInfo();
+    final controller = c.read(syncControllerProvider.notifier);
+    server.offline = true;
+    await expectLater(
+      controller.createWorkspaceFromFolder(root, 'Existing'),
+      throwsA(isA<CloudException>()),
+    );
+    expect(c.read(linkedWorkspaceProvider), isNull);
+    server.offline = false;
+    await controller.createWorkspaceFromFolder(root, 'Existing');
+    await synced(c);
+    expect(c.read(linkedWorkspaceProvider), before.workspaceId);
+    expect((await core.workspaceInfo()).versionCount, before.versionCount);
+    expect(File(p.join(root, 'README.md')).readAsStringSync(), 'local');
+    expect(server.envelopes, hasLength(1));
+  });
+
   test(
     'an onboarded empty folder can join the account workspace safely',
     () async {
@@ -180,6 +258,99 @@ void main() {
         second.read(linkedWorkspaceProvider),
         first.read(linkedWorkspaceProvider),
       );
+    },
+  );
+
+  test(
+    'cold restart repairs stale link using the encrypted store identity',
+    () async {
+      final repo = FakeCloudRepository(server);
+      await repo.signUp(email: email, password: password);
+      final root = folder('cold');
+      final initial = device(repo);
+      final controller = initial.read(syncControllerProvider.notifier);
+      await controller.createWorkspaceFromFolder(root, 'Project');
+      await synced(initial);
+      final core = initial.read(coreServiceProvider);
+      await core.execute(OperationRequest.create('important.txt', 'keep me'));
+      await controller.syncNow();
+      final original = await core.workspaceInfo();
+      await core.close();
+      final restarted = device(repo, watch: false);
+      final wrong = const Uuid().v4();
+      await repo.createWorkspace(id: wrong, name: 'Other');
+      await restarted
+          .read(preferencesProvider)
+          .setLinkedWorkspaceId(root, wrong);
+      await restarted.read(workspaceRootProvider.notifier).select(root);
+      await synced(restarted);
+      expect(restarted.read(linkedWorkspaceProvider), original.workspaceId);
+      final reopened = await restarted
+          .read(coreServiceProvider)
+          .workspaceInfo();
+      expect(reopened.head, original.head);
+      expect(File(p.join(root, 'important.txt')).readAsStringSync(), 'keep me');
+    },
+  );
+
+  test(
+    'stopping sync keeps local files available until explicitly resumed',
+    () async {
+      final repo = FakeCloudRepository(server);
+      await repo.signUp(email: email, password: password);
+      final root = folder('stopped');
+      final c = device(repo);
+      final controller = c.read(syncControllerProvider.notifier);
+      await controller.createWorkspaceFromFolder(root, 'Project');
+      await synced(c);
+      final id = c.read(linkedWorkspaceProvider);
+      await controller.unlink();
+      await c.pump();
+      expect(await c.read(accountSyncBootstrapProvider.future), isNull);
+      expect(c.read(linkedWorkspaceProvider), isNull);
+      expect(c.read(syncControllerProvider).phase, SyncPhase.notLinked);
+      await c.read(workspaceKeyProvider.notifier).unlock();
+      expect(await c.read(coreSessionProvider.future), isTrue);
+      await c
+          .read(coreServiceProvider)
+          .execute(OperationRequest.create('offline.txt', 'local'));
+      await controller.syncNow();
+      expect(server.operations, isEmpty);
+      await controller.connectAccountFolder(root);
+      await synced(c);
+      expect(c.read(linkedWorkspaceProvider), id);
+      expect(server.operations, hasLength(1));
+    },
+  );
+
+  test(
+    'a skipped local edit surfaces a warning in the main sync status',
+    () async {
+      final a = FakeCloudRepository(server);
+      await a.signUp(email: email, password: password);
+      final first = device(a);
+      final desktop = first.read(syncControllerProvider.notifier);
+      await desktop.connectAccountFolder(folder('sender'));
+      await synced(first);
+      final core = first.read(coreServiceProvider);
+      await core.execute(OperationRequest.create('file.txt', 'base'));
+      await desktop.syncNow();
+      final b = FakeCloudRepository(server);
+      await b.signIn(email: email, password: password);
+      final second = device(b);
+      final root = folder('recipient');
+      final phone = second.read(syncControllerProvider.notifier);
+      await phone.connectAccountFolder(root);
+      await synced(second);
+      final file = File(p.join(root, 'file.txt'));
+      file.writeAsStringSync('outside');
+      await core.execute(OperationRequest.edit('file.txt', 'incoming'));
+      await desktop.syncNow();
+      await phone.syncNow();
+      final status = second.read(syncControllerProvider);
+      expect(status.phase, SyncPhase.error);
+      expect(status.message, contains('file.txt'));
+      expect(file.readAsStringSync(), 'outside');
     },
   );
 

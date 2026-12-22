@@ -27,6 +27,10 @@ abstract class AppPreferences {
   String? linkedWorkspaceId(String workspaceRoot);
   Future<void> setLinkedWorkspaceId(String workspaceRoot, String? id);
 
+  /// Stopping sync retains the local store identity so it can still open.
+  bool syncStopped(String root);
+  Future<void> setSyncStopped(String root, bool stopped);
+
   /// Last pulled `server_seq` per cloud workspace (CV-10).
   int pullCursor(String workspaceId);
   Future<void> setPullCursor(String workspaceId, int seq);
@@ -96,6 +100,17 @@ class SharedPreferencesAppPreferences implements AppPreferences {
       id == null
       ? _prefs.remove('linked_ws:$workspaceRoot')
       : _prefs.setString('linked_ws:$workspaceRoot', id);
+
+  @override
+  bool syncStopped(String root) =>
+      _prefs.getBool('sync_stopped:$root') ?? false;
+
+  @override
+  Future<void> setSyncStopped(String root, bool stopped) async {
+    if (!await _prefs.setBool('sync_stopped:$root', stopped)) {
+      throw StateError('Could not save sync preference');
+    }
+  }
 
   @override
   int pullCursor(String workspaceId) =>
@@ -179,6 +194,14 @@ class InMemoryAppPreferences implements AppPreferences {
   @override
   Future<void> setLinkedWorkspaceId(String workspaceRoot, String? id) async =>
       id == null ? linked.remove(workspaceRoot) : linked[workspaceRoot] = id;
+  final _stopped = <String>{};
+  @override
+  bool syncStopped(String root) => _stopped.contains(root);
+  @override
+  Future<void> setSyncStopped(String root, bool stopped) async {
+    stopped ? _stopped.add(root) : _stopped.remove(root);
+  }
+
   @override
   int pullCursor(String workspaceId) => cursors[workspaceId] ?? 0;
   @override
