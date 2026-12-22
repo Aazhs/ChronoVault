@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 
 const _latestReleaseUrl =
     'https://api.github.com/repos/Aazhs/ChronoVault/releases/latest';
+const _latestReleasePageUrl =
+    'https://github.com/Aazhs/ChronoVault/releases/latest';
 
 class AppUpdateInfo {
   const AppUpdateInfo({
@@ -44,7 +46,9 @@ class AppUpdateService {
       final response = await request.close().timeout(
         const Duration(seconds: 8),
       );
-      if (response.statusCode != HttpStatus.ok) return null;
+      if (response.statusCode != HttpStatus.ok) {
+        return await _checkReleasePage(client);
+      }
       final body = await response.transform(utf8.decoder).join();
       final json = jsonDecode(body);
       if (json is! Map<String, dynamic> ||
@@ -74,6 +78,37 @@ class AppUpdateService {
       return null;
     } finally {
       client.close(force: true);
+    }
+  }
+
+  /// GitHub can rate-limit anonymous API calls. The public release page has
+  /// the same stable tag redirect and remains available in that case.
+  Future<AppUpdateInfo?> _checkReleasePage(HttpClient client) async {
+    try {
+      final request = await client.getUrl(Uri.parse(_latestReleasePageUrl));
+      request.headers.set(HttpHeaders.userAgentHeader, 'ChronoVault');
+      final response = await request.close().timeout(
+        const Duration(seconds: 8),
+      );
+      if (response.statusCode != HttpStatus.ok) return null;
+      final body = await response.transform(utf8.decoder).join();
+      final match = RegExp(
+        r'releases/tag/(v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)',
+      ).firstMatch(body);
+      final tag = match?.group(1);
+      if (tag == null) return null;
+      return AppUpdateInfo(
+        current: currentVersion,
+        latest: tag.substring(1),
+        url: Uri.parse(
+          'https://github.com/Aazhs/ChronoVault/releases/tag/$tag',
+        ),
+        // The page is the source of truth when API asset metadata is
+        // unavailable. iOS still cannot install an unsigned public bundle.
+        downloadAvailable: !Platform.isIOS,
+      );
+    } on Object {
+      return null;
     }
   }
 }
