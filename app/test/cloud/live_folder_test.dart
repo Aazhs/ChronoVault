@@ -18,7 +18,9 @@ import 'package:path/path.dart' as p;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 void main() {
-  final binding = TestWidgetsFlutterBinding.ensureInitialized();
+  // The watcher needs a lifecycle binding. The widget-test binding replaces
+  // real HTTP with synthetic 400 responses, so use the app binding here.
+  final binding = WidgetsFlutterBinding.ensureInitialized();
   binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   final env = Platform.environment;
   test(
