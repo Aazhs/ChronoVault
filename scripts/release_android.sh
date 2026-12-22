@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Re-sign the checked release-mode APKs without exposing keys to Gradle.
 set -euo pipefail
+cd build/release/android-debug-signed
 if [[ -z ${ANDROID_KEYSTORE_BASE64:-} && -z ${ANDROID_KEY_ALIAS:-} &&
       -z ${ANDROID_STORE_PASSWORD:-} && -z ${ANDROID_KEY_PASSWORD:-} ]]; then
   for abi in armeabi-v7a arm64-v8a x86_64; do
@@ -16,7 +17,6 @@ store=$(mktemp)
 trap 'rm -f "$store"' EXIT
 printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$store"
 unset ANDROID_KEYSTORE_BASE64
-cd build/release/android-debug-signed
 for abi in armeabi-v7a arm64-v8a x86_64; do
   output="chronovault-android-$abi.apk"
   "$signer" sign --ks "$store" --ks-key-alias "$ANDROID_KEY_ALIAS" \
