@@ -22,5 +22,10 @@ for abi in armeabi-v7a arm64-v8a x86_64; do
   printf '%s\n' "$verification"
   # New updates must be installable over the first signed public release.
   expected=eab4c1ead5665447060aa6c95e2005e52e0645d8331943542fd7ae5ff667723d
-  grep -Fqx "Signer #1 certificate SHA-256 digest: $expected" <<< "$verification"
+  # Build Tools versions label the certificate as "Signer #1" or "V3.0 Signer".
+  actual=$(awk '/certificate SHA-256 digest:/ {print tolower($NF)}' <<< "$verification" | sort -u)
+  if [[ "$actual" != "$expected" ]]; then
+    echo "::error::Unexpected Android signing certificate."
+    exit 1
+  fi
 done
