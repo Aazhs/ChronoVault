@@ -73,8 +73,8 @@ abstract class CloudRepository {
     int limit = 500,
   });
 
-  /// Fires (debounced by the caller) when another device pushes operations
-  /// to [workspaceId] (Supabase Realtime).
+  /// Signals that [workspaceId] may have new operations, including after
+  /// a Realtime subscription joins or reconnects. Debounced by the caller.
   Stream<void> remoteChanges(String workspaceId);
 
   /// Ciphertext only, addressed by a workspace HMAC (64 lowercase hex).

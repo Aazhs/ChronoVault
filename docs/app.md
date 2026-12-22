@@ -65,7 +65,7 @@ All pages listed above are implemented. Shared building blocks live in `features
 
 Sign in on both devices. On desktop, choose **Files → New workspace from folder**, pick the project folder and confirm its name. For the folder already open, use **Files → ⋮ → Sync this folder**. Each project has its own history and encrypted key. Creating another project leaves your default workspace in place.
 
-On the phone, choose **Sync → Your workspaces → Open** beside the project. Refresh the list if it was open during creation. Each project downloads into its own app folder. A restored sign-in may ask you to confirm your password the first time you open a new project. Legacy workspaces without an account key may still need their recovery key.
+On the phone, choose **Sync → Your workspaces → Open** beside the project. You can also reach the list from **Files → ⋮ → Your workspaces**. It refreshes when you return to the app and every 30 seconds while visible. Use the refresh button to check immediately. With automatic sync enabled, the open project catches up on resume and when its live connection returns. Each project downloads into its own app folder. A restored sign-in may ask you to confirm your password the first time you open a new project. Legacy workspaces without an account key may still need their recovery key.
 
 The app tracks the open workspace. Yellow upload icons mark pending changes, including changes inside collapsed folders. Red icons mark failed queue entries. The initial scan and watcher skip Git metadata, common build and dependency directories, symbolic links and temporary files. They do not interpret a project's custom `.gitignore` rules.
 

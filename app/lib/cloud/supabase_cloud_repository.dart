@@ -293,7 +293,13 @@ class SupabaseCloudRepository implements CloudRepository {
             ),
             callback: (_) => controller.add(null),
           )
-          .subscribe();
+          .subscribe((status, _) {
+            // Inserts between the initial pull and channel join (or during
+            // a disconnect) are not replayed by Supabase.
+            if (status == RealtimeSubscribeStatus.subscribed) {
+              controller.add(null);
+            }
+          });
     };
     controller.onCancel = () async {
       await client.removeChannel(channel);

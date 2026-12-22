@@ -433,6 +433,18 @@ class SyncController extends Notifier<SyncState> {
     );
   }
 
+  /// Reconcile the current workspace when returning to the app, even if
+  /// connectivity never changed and the socket has already recovered.
+  void catchUp() {
+    if (_linking ||
+        !ref.read(preferencesProvider).autoSync ||
+        ref.read(linkedWorkspaceProvider) == null ||
+        ref.read(workspaceKeyProvider) != WorkspaceKeyPhase.unlocked) {
+      return;
+    }
+    _schedule(immediate: true);
+  }
+
   void markConflictsSeen() => state = state.copyWith(unreadConflicts: const []);
 
   /// Runs one sync round now. Concurrent calls coalesce into one extra round.
