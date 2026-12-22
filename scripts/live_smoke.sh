@@ -28,6 +28,8 @@ delete_user() {
     names=$(curl -fsS -X POST "$SUPABASE_URL/storage/v1/object/list/snapshots" "${auth[@]}" \
       -H "Content-Type: application/json" -d "{\"prefix\":\"$ws\",\"limit\":1000}" |
       python3 -c "import json,sys; print(json.dumps(['$ws/'+o['name'] for o in json.load(sys.stdin)]))")
+    # Storage rejects an empty prefixes list for an empty default workspace.
+    if [[ "$names" == "[]" ]]; then continue; fi
     curl -fsS -X DELETE "$SUPABASE_URL/storage/v1/object/snapshots" "${auth[@]}" \
       -H "Content-Type: application/json" -d "{\"prefixes\":$names}" >/dev/null || true
   done

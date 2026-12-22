@@ -42,6 +42,7 @@ void main() {
           ],
         );
         addTearDown(() async {
+          await core.close();
           container.dispose();
           await core.dispose();
           await client.dispose();
@@ -51,6 +52,8 @@ void main() {
           password: env['CV_LIVE_PASSWORD']!,
         );
         await container.read(preferencesProvider).setAutoSync(false);
+        // Keep the auth stream active just as the Files and Sync pages do.
+        container.listen(syncControllerProvider, (_, _) {});
         return container;
       }
 
@@ -62,6 +65,7 @@ void main() {
         expect(status.pending, 0);
       }
 
+      printOnFailure('Opening the desktop account and project');
       final mac = await device();
       final controller = mac.read(syncControllerProvider.notifier);
       await controller.connectAccountFolder(folder('default'));
@@ -72,10 +76,16 @@ void main() {
       source.writeAsStringSync('first version');
       await controller.createWorkspaceFromFolder(project, 'minak');
       await sync(mac);
+      printOnFailure('Discovering the desktop project from a second session');
       final phone = await device();
-      final list = await phone.read(cloudWorkspacesProvider.future);
+      final workspaces = phone.listen(
+        cloudWorkspacesProvider.future,
+        (_, _) {},
+      );
+      final list = await workspaces.read().timeout(const Duration(seconds: 30));
       final id = list.singleWhere((w) => w.name == 'minak').id;
       expect(id, isNot(original));
+      printOnFailure('Opening and downloading the project');
       final copy = folder('phone');
       expect(
         await phone
@@ -88,6 +98,7 @@ void main() {
         File(p.join(copy, 'lib', 'main.dart')).readAsStringSync(),
         'first version',
       );
+      printOnFailure('Sending an edit back to the desktop');
       await phone
           .read(coreServiceProvider)
           .execute(OperationRequest.edit('lib/main.dart', 'phone edit'));

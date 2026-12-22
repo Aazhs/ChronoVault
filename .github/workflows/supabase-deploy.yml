@@ -3,6 +3,10 @@ name: Deploy Supabase
 on:
   workflow_dispatch:
     inputs:
+      verification_only:
+        description: Test the existing deployment without deploying changes
+        type: boolean
+        default: false
       verify_folder_sync:
         description: Check a named workspace with a temporary test account
         type: boolean
@@ -23,6 +27,7 @@ jobs:
         with:
           version: 3.7.0
       - name: Link project, apply migrations and deploy review function
+        if: ${{ !inputs.verification_only }}
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
@@ -34,15 +39,15 @@ jobs:
           supabase db push --remote --yes
           supabase functions deploy review-version --remote="$SUPABASE_PROJECT_REF" --use-api --yes
       - uses: subosito/flutter-action@v2
-        if: inputs.verify_folder_sync
+        if: inputs.verify_folder_sync || inputs.verification_only
         with:
           flutter-version: '3.50.3'
       - name: Prepare the native client test
-        if: inputs.verify_folder_sync
+        if: inputs.verify_folder_sync || inputs.verification_only
         working-directory: app
         run: flutter pub get
       - name: Verify an encrypted folder with two signed-in clients
-        if: inputs.verify_folder_sync
+        if: inputs.verify_folder_sync || inputs.verification_only
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
