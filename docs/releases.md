@@ -17,7 +17,7 @@ These hashes detect corruption. They cannot authenticate a compromised release.
 | Linux x64 | Extract `chronovault-linux-x64.tar.gz` into a new directory. Run `chronovault/chronovault` and update any shortcut. Keep the lib and data folders intact. Requires GTK 3, libsecret and a keyring. |
 | Windows x64 | Extract all of `chronovault-windows-x64.zip` into a new folder. Run `chronovault.exe` there and update any shortcut. Requires the x64 Visual C++ runtime. |
 | Apple Silicon or Intel Mac | Unzip `chronovault-macos-universal.zip` in Finder. Replace the old app in Applications with the complete `chronovault.app`. |
-| Android | If available, open `chronovault-android-arm64-v8a.apk` on most modern phones. Use `armeabi-v7a` for 32-bit ARM or `x86_64` for Intel devices. Keep the same ABI and distribution channel. Confirm **Update** in the system installer. |
+| Android | Open `chronovault-android-arm64-v8a.apk` on most modern phones. Use `armeabi-v7a` for 32-bit ARM or `x86_64` for Intel devices. Keep the same ABI and distribution channel. Confirm **Update** in the system installer. |
 | iPhone or iPad | Use **Update** in TestFlight or the App Store if enrolled in a separately signed distribution. There is no installable iOS download on GitHub. |
 
 Windows lacks Authenticode signing and macOS uses ad hoc signing without
@@ -35,16 +35,9 @@ from earlier debug builds because they used temporary signing keys.
 
 ## Update discovery
 
-An in-app update check can read the
-[GitHub latest release API](https://api.github.com/repos/Aazhs/ChronoVault/releases/latest),
-compare `tag_name` with the running version using semantic version ordering,
-and offer to open the official release page for a newer version. A check
-should tolerate offline use and rate limits, skip preview releases, and
-only offer Android downloads when the signed APK is present. Installation
-requires user confirmation. The workflow supplies the version without the
-leading `v` via `--dart-define=CV_VERSION`. Desktop archives have no trusted
-silent installer. Mobile devices enforce platform signing and installation
-rules. Store auto-updates require a separately published store build.
+Open **Settings → Diagnostics** to check for updates. The version row checks when it opens. Use the refresh icon to retry. If a newer build is available, select **Open release**, download the package for your platform and confirm installation. See the [user guide](user-guide.md) for a quick sync check after updating.
+
+The [update service](../app/lib/app/app_update.dart) compares the running version with the latest stable GitHub release. It checks for a matching platform asset when the API returns metadata. If the API returns an HTTP error, the service tries the public release page, where users should verify that their package is available. iOS requires a separately signed distribution. The release workflow passes the version without the leading `v` via `--dart-define=CV_VERSION`.
 
 ## Publishing
 

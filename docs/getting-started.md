@@ -1,11 +1,13 @@
-# Getting started
+# Build and run ChronoVault
 
-How to set up, build, test and run every part of ChronoVault. For what each module does, see the module docs: [app.md](app.md), [supabase.md](supabase.md), [core/ops.md](core/ops.md), [core/graph.md](core/graph.md), [core/snapshot.md](core/snapshot.md), [core/sync.md](core/sync.md).
+To use a published build, start with the [user guide](user-guide.md) or [installation instructions](releases.md).
 
-## Current state (read this first)
+For implementation details, see the [Flutter app](app.md), [Supabase schema](supabase.md), [file operations](core/ops.md), [history](core/graph.md), [snapshots](core/snapshot.md) and [sync engine](core/sync.md).
+
+## How the app runs
 
 - **The app runs on the real C++ core** through Dart FFI. Flutter [builds and packages the library](releases.md) automatically. Use `--dart-define=CV_CORE=mock` for an in-memory demo. Settings → Diagnostics shows which one is running.
-- **Supabase is live.** The production project `chronovault` has every migration and the `review-version` Edge Function. The app connects to it by default; turn that off with `--dart-define=CV_CLOUD=off`. Sign in from the Sync tab.
+- **Cloud access** defaults to the production Supabase project. Use a local project for development or turn off cloud access with `--dart-define=CV_CLOUD=off`. Sign in from the Sync tab.
 - **The C++ core works on its own** and is fully testable from the command line (`cv` CLI, see [cli.md](cli.md)).
 
 ## 1. Prerequisites
@@ -72,22 +74,19 @@ flutter run -d <android-id>     # an emulator or device from `flutter devices`
 flutter run -d <ios-sim-id>     # open -a Simulator first; needs Xcode
 ```
 
-On first launch you'll see onboarding. Pick a workspace folder (desktop and Android) or use the app's Documents folder (iOS).
+On first launch, select **Get started** for the app folder or **Choose another folder** where supported. Check **Settings → Diagnostics** for the active core. Use a temporary folder to test [external saves and recovery](user-guide.md#find-and-change-files).
 
 Hot reload: press `r` in the `flutter run` terminal. Press `R` for a hot restart.
 
-### Quick look in a browser (unsupported target)
+### Run a demo without cloud access
 
-Web isn't one of the product targets, and `app/` has no `web/` folder. To glance at the UI without Xcode, build a throwaway copy:
+From `app/`, use an installed Flutter target such as macOS.
 
 ```sh
-cp -R app /tmp/cv-web && cd /tmp/cv-web
-flutter create --platforms=web --project-name chronovault .
-flutter build web
-cd build/web && python3 -m http.server 8765   # then open http://localhost:8765
+flutter run -d macos --dart-define=CV_CORE=mock --dart-define=CV_CLOUD=off
 ```
 
-On the web, "Use the app folder" opens a virtual demo workspace, since the browser has no filesystem. The core is the in-memory mock, so nothing is written to disk. Most screens are still placeholders until CV-08.
+The demo keeps its sample data in memory. Use a native build with the default core to test real files, persistence and external saves.
 
 ## 4. Supabase
 
@@ -106,7 +105,15 @@ supabase start          # prints the API URL and anon key
 supabase db reset       # applies migrations/ then seed.sql
 ```
 
-Credentials: copy `.env.example` to `.env` and fill in `SUPABASE_URL` and `SUPABASE_ANON_KEY`. `.env` is gitignored. Never commit keys, and never ship the service-role key in the app. The app will read these settings from CV-10 onwards.
+Pass your local API URL and publishable or anon key to Flutter at build time. The app reads Dart defines directly. Copying values into a `.env` file alone has no effect.
+
+```sh
+# From app/, with both shell variables set to the local project's values
+flutter run --dart-define=SUPABASE_URL="$SUPABASE_URL" \
+  --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+```
+
+Use a URL reachable from the target device. Keep service-role and AI provider keys out of client builds. See [cloud setup and verification](cloud.md).
 
 `supabase/tests/stubs/supabase_stubs.sql` is test-only. Never apply it to a real project.
 

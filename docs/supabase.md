@@ -1,4 +1,4 @@
-# Supabase foundation (CV-09)
+# Supabase schema and permissions
 
 All SQL lives in `supabase/`. Tables mirror `contracts/operation.schema.json` (M1, v1): snake_case columns, uuid ids,
 `lamport bigint`, content hashes `sha256:<64 hex>`, canonical workspace-relative POSIX paths.
@@ -10,6 +10,7 @@ All SQL lives in `supabase/`. Tables mirror `contracts/operation.schema.json` (M
 | `profiles` | `id` -> `auth.users` (1:1, auto-created by trigger), `display_name`, `avatar_url` |
 | `workspaces` | `id`, `name`, `description`, `created_by`; creator is inserted as `owner` by trigger |
 | `workspace_members` | PK `(workspace_id, user_id)`, `role` in `owner/editor/viewer`; last owner cannot leave/be demoted |
+| `account_workspace_keys` | One wrapped workspace key per `(workspace_id, user_id)`, linked to the corresponding membership |
 | `devices` | `id`, `user_id` (default `auth.uid()`), `name`, `platform`, `public_key` (placeholder), `last_seen_at` |
 | `branches` | `id`, `workspace_id`, `name` (unique per ws), `head_version_id`, `base_version_id`, `origin` main/user/conflict (one `main` per ws) |
 | `versions` | `id`, `workspace_id`, `parent_ids uuid[]` (<= 2, distinct, must exist in same ws), `branch_id`, `operation_id`, `manifest_id`, `label`, `lamport >= 0` |
@@ -37,6 +38,7 @@ RLS is enabled on every table; `anon` has no table privileges. Privileges are re
 | profiles | own | trigger only | own (`display_name`, `avatar_url`) | - |
 | workspaces | members | `created_by = auth.uid()` | owner | owner |
 | workspace_members | members | owner | owner (`role`) | owner, or leave (own row) |
+| account_workspace_keys | own | own row, workspace owner | none | none |
 | devices | own | `user_id = auth.uid()` | own | own |
 | branches | members | editor+ | editor+ (`name`, `head_version_id`) | none |
 | versions / snapshot_manifests | members | editor+ | none | none |
@@ -44,13 +46,18 @@ RLS is enabled on every table; `anon` has no table privileges. Privileges are re
 | version_reviews | members | editor+ | creator or owner (result columns) | creator or owner |
 | sync_cursors | own | own + member | own | own |
 
-No policy exposes another workspace. Members cannot read co-members' profiles (only their own); add a view later if the UI needs display names.
-Realtime (`operations`, `branches`, `versions` added to `supabase_realtime`, guarded) honours the same RLS.
+Members can read their own profiles. The `workspace_member_list` RPC returns co-member emails for a workspace, and owners can call `invite_member` to add an existing account. Realtime delivery for operations, branches and versions respects RLS.
+
+## Account workspaces
+
+- [Account setup](../supabase/migrations/20261222000001_account_workspace.sql) adds `account_workspace_keys` and `create_account_workspace(member, ws, wrapped_key)`. The RPC checks the caller, serializes creation for that account and refuses to create a second default when an owned workspace already exists.
+- [Named projects](../supabase/migrations/20261222000002_folder_workspace.sql) adds `create_folder_workspace(member, ws, folder_name, wrapped_key)`. This explicit request allows more projects. Both RPCs insert the workspace and the owner’s wrapped key in one transaction.
+- The app can read only the signed-in user’s envelope. An invitation grants membership without copying the owner’s envelope. See [unlock and recovery](cloud.md#unlock-and-recovery).
 
 ## Storage layout
 
 Private bucket `snapshots`. Object path: `<workspace_id>/<content_hash>`, where `content_hash` is `sha256:<64 hex>` (bare 64 hex also accepted); any other shape is denied.
-Policies on `storage.objects`: members read, editors insert, owners delete; no UPDATE (blobs are immutable/content-addressed). Clients should encrypt blobs before upload (ARCHITECTURE.md).
+Policies on `storage.objects`: members read, editors insert, owners delete; no UPDATE (blobs are immutable/content-addressed). ChronoVault uploads encrypted blobs using keyed addresses. See [cloud format and limits](cloud.md#cloud-format-and-limits).
 
 ## RPC contracts (security invoker, RLS applies; `authenticated` only)
 
@@ -67,7 +74,11 @@ Policies on `storage.objects`: members read, editors insert, owners delete; no U
 ```
 `status` maps to core `ISyncTransport`: `accepted`, `duplicate` (same id and key already stored), `rejected` (`error.code` uses names from `contracts/error_codes.md`: `invalid_argument`, `integrity_failure`, `already_exists` (key/id reused by another op), `invalid_state` (permission/immutability), `internal`). Raises `22023` only when `ops` is not an array or has > 500 items.
 
-### `pull_operations(ws uuid, since_lamport bigint default 0, "limit" int default 500) returns jsonb`
+### Current sync cursor
+
+The app calls `pull_operations_by_seq(ws, since_seq, limit)` to read rows ordered by server-assigned `server_seq`. Start at zero and continue with `next_since_seq` while `has_more` is true. This includes late uploads from offline devices with older Lamport clocks. The [sync engine](cloud.md#sync-cv-10) overlaps rounds and imports operations idempotently.
+
+### Legacy `pull_operations(ws uuid, since_lamport bigint default 0, "limit" int default 500) returns jsonb`
 Returns operations with `lamport > since_lamport`, ordered by `(lamport, id)`, `limit` clamped to 1..1000:
 ```json
 {"operations":[{"id":"...","workspace_id":"...","kind":"create","lamport":1,"created_at":"2026-12-21T10:00:00.000Z","branch_id":"...", "...":"..."}],
@@ -92,13 +103,13 @@ CV_START_TEMP_CLUSTER=1 supabase/tests/run_local.sh
 ```
 It creates a `cv_test_<random>` database, loads `tests/stubs/supabase_stubs.sql` (TEST-ONLY stand-ins for `auth`, `storage`, roles, publication), the migrations, helpers and `seed.sql`, runs `tests/NN_*.sql` (each in a rolled-back transaction, simulating users via `cvt.as_user(uuid)` = `set role authenticated` + `request.jwt.claims`), prints PASS/FAIL, and drops the database. Roles are cluster-wide and left in place.
 
-Coverage: RLS isolation, roles, member management, device ownership, immutability, path/hash/lamport CHECKs, composite FKs, manifests, push idempotency, pull ordering/paging, review uniqueness, storage policies, seed round-trip, version_hash storage/pull/write-once (08).
+Coverage: RLS isolation, roles, member management, device ownership, immutability, path/hash/lamport CHECKs, composite FKs, manifests, push idempotency, pull ordering/paging, review uniqueness, storage policies, seed round-trip, version_hash storage/pull/write-once (08), sequence cursors and invitations (09), account and named project creation (10).
 
 ## Applying with the Supabase CLI
 ```sh
 supabase start            # local stack (Docker)
 supabase db reset         # migrations + seed.sql (demo@chronovault.test / demo-password)
-supabase link --project-ref <ref> && supabase db push   # remote (does not run seed.sql)
+supabase link --project-ref "$SUPABASE_PROJECT_REF" && supabase db push --remote
 ```
 
 ## Only verifiable on real Supabase
