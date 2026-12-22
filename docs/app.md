@@ -1,4 +1,6 @@
-# Flutter app (CV-07)
+# Flutter app
+
+For everyday use, see the [user guide](user-guide.md). For installation and updates, see [downloads](releases.md).
 
 The Flutter client lives in `app/` (package `chronovault`, org `dev.chronovault`; Linux, Windows, macOS, iOS, Android). It talks to the C++ core only through the `CoreService` interface. Native builds use the [packaged C++ library](releases.md) through Dart FFI. Web previews and explicit demos use the mock.
 
@@ -17,7 +19,7 @@ flutter run -d macos  # or windows / ios / android
 
 The Flutter 3.50 template imports `package:material_ui/material_ui.dart` instead of `package:flutter/material.dart` (the latter is deprecated). Use `material_ui` in all UI code.
 
-## Folder layout and ownership
+## Folder layout
 
 ```
 app/lib/
@@ -36,7 +38,7 @@ app/lib/
 
 ### Route table
 
-Each feature exposes ONE public page widget from ONE file. Later agents replace only their folder and keep the widget name, file name and constructor.
+The app router maps each route to a feature page.
 
 | Route | Page widget | File | Owner |
 |---|---|---|---|
@@ -65,7 +67,7 @@ All pages listed above are implemented. Shared building blocks live in `features
 
 Sign in on both devices. On desktop, choose **Files → New workspace from folder**, pick the project folder and confirm its name. For the folder already open, use **Files → ⋮ → Sync this folder**. Each project has its own history and encrypted key. Creating another project leaves your default workspace in place.
 
-On the phone, choose **Sync → Your workspaces → Open** beside the project. You can also reach the list from **Files → ⋮ → Your workspaces**. It refreshes when you return to the app and every 30 seconds while visible. Use the refresh button to check immediately. With automatic sync enabled, the open project catches up on resume and when its live connection returns. Each project downloads into its own app folder. A restored sign-in may ask you to confirm your password the first time you open a new project. Legacy workspaces without an account key may still need their recovery key.
+On the phone, choose **Sync → Your workspaces → Open** beside the project. In builds after v1.0.5, you can also reach the list from **Files → ⋮ → Your workspaces**. It refreshes when you return to the app and every 30 seconds while visible. Use the refresh button to check immediately. With automatic sync enabled, the open project catches up on resume and when its live connection returns. Each project downloads into its own app folder. A restored sign-in may ask you to confirm your password the first time you open a new project. Legacy workspaces without an account key may still need their recovery key.
 
 The app tracks the open workspace. Yellow upload icons mark pending changes, including changes inside collapsed folders. Red icons mark failed queue entries. The initial scan and watcher skip Git metadata, common build and dependency directories, symbolic links and temporary files. They do not interpret a project's custom `.gitignore` rules.
 
@@ -112,17 +114,17 @@ Run `flutter test test/features/workspace_capture_test.dart test/core/ffi_core_s
 | `ProgressCallback(ProgressEvent{phase, done, total})` | `cv_progress_fn` | |
 | `events` stream: `CoreStateChanged(revision, reason)`, `CoreProgress` | (host-side) | |
 
-Two methods are NOT in the C ABI: `listFiles()` and `readFile(path)`. They give the workspace browser and editor the working tree. The FFI adapter should implement them with `dart:io` under the workspace root using the same path rules as the core (relative POSIX, no `..`, no symlink escape). Flag any ABI additions in the CV-11 review.
+The FFI adapter implements `listFiles()` and `readFile(path)` in Dart for the workspace browser and editor. See [the adapter](../app/lib/core/ffi/ffi_core_service.dart) and [native call handling](cloud.md#native-core-in-the-app-cv-11).
 
 Mock behaviour worth knowing (`MockCoreService`): seeded demo workspace (README, notes/todo.md, src/greeting.txt; branches `main` and `experiment`; undo stack 3, redo stack 1); `createBranch` switches to the new branch; committing while the head is not the tip of the current branch creates `branch-N`; `restore` with `path: null` records an operation with path `.`; progress is simulated with a 40 ms step (`stepDelay`, use `Duration.zero` in tests); cancellation throws `cancelled` before any state is mutated.
 
-The FFI adapter (CV-11) must: run native calls on a worker isolate, translate `{"error":{...}}` and non-zero status into `CoreException`, map `cv_progress_fn` to `onProgress` and `CoreProgress`, emit `CoreStateChanged` after each mutation, and parse JSON through the `fromJson` models.
+The adapter runs native calls on a worker isolate and forwards progress and state changes to Flutter.
 
 ## Providers (`lib/app/providers.dart`)
 
 | Provider | Purpose |
 |---|---|
-| `coreServiceProvider` | `CoreService`; default `MockCoreService`. Override to swap the adapter. |
+| `coreServiceProvider` | Uses `coreSelectionProvider` to select native FFI by default or the mock for demos and tests. |
 | `coreSessionProvider` | `FutureProvider<bool>`: opens the core for the selected workspace (false if none). |
 | `coreEventsProvider`, `coreStateChangesProvider` | event streams from the service. |
 | `historyProvider`, `stackStateProvider`, `workspaceFilesProvider` | data, refetched on every `CoreStateChanged`. |
@@ -135,17 +137,15 @@ The FFI adapter (CV-11) must: run native calls on a worker isolate, translate `{
 
 ## Permissions and platform notes
 
-ChronoVault never watches the whole device; the user picks a workspace folder in onboarding.
+ChronoVault watches only the current workspace. **Get started** uses the app folder. The user can also select a folder where the platform permits it.
 
 - macOS: App Sandbox with `files.user-selected.read-write` and `network.client` in both `DebugProfile.entitlements` and `Release.entitlements`.
 - iOS: no folder picker; the app uses its Documents folder, exposed in the Files app via `UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace` in `Info.plist`.
-- Android: only `INTERNET` and `ACCESS_NETWORK_STATE`. No broad storage permissions. `file_picker`'s path-returning folder picker is used because the native core needs a filesystem path; on Android 11+ the chosen path may not be directly readable. If that happens, CV-11 should fall back to the app-specific external/documents directory (`WorkspacePicker.defaultWorkspace`) or add SAF-to-copy handling. Needs verification on a device.
+- Android uses app-local folders when opening account projects. The optional local folder picker returns a filesystem path. Android storage restrictions can prevent direct access to a selected path. Use the app folder if the path is inaccessible.
 - Windows: no extra configuration.
 
-## Conventions for later agents
+## Development conventions
 
-- Never edit `pubspec.yaml`; all dependencies (riverpod, go_router, file_picker, secure storage, shared_preferences, path_provider, ffi, supabase_flutter, intl, collection, uuid, connectivity_plus, crypto, path; dev: mocktail, ffigen) are already present. If something is truly missing, report it instead.
-- Touch only your feature folder (plus `test/features/<feature>/`). Do not edit `app/router.dart` for page changes; keep page widget names, files and constructors. New routes or providers shared across features go through the CV-07 owner.
 - Put feature providers in `lib/features/<feature>/<feature>_providers.dart` (Riverpod `Notifier`/`FutureProvider`), reading `coreServiceProvider` and the shared providers above. Do not use `dart:ffi` outside the FFI adapter.
 - Add strings to `lib/l10n/app_en.arb` only when needed (append new keys with a feature prefix; run `flutter gen-l10n`). Conflicts in the arb file are resolved by keeping both sets of keys.
 - Use `CoreException.userMessage` for display; treat `cancelled` as silent; show retry for `retryable` codes.

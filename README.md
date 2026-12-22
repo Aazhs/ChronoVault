@@ -1,32 +1,47 @@
 # ChronoVault
 
-ChronoVault is a fast, cross-platform, Git-like file recovery and version-control application for Linux, Windows, macOS, iPhone, and Android.
+ChronoVault keeps a history of files in a folder you choose. Save a file in your usual editor, see what changed, and bring back an earlier version. You can work offline or sign in to open the same project on another device.
 
-It records file operations, supports undo and redo, preserves branching version histories, and synchronizes through Supabase. The [native blob API](docs/core/workspace.md#blob-transfer-through-abi-v1) supports encrypted content. Flutter encrypts file contents and paths before upload. Routing metadata such as device and workspace IDs remains readable. See [Sync a project folder](docs/app.md#sync-a-project-folder) to open a desktop project on your phone.
+[Download the latest release](https://github.com/Aazhs/ChronoVault/releases/latest) · [User guide](docs/user-guide.md) · [Build from source](docs/getting-started.md)
 
-ChronoVault also includes planned **AI Version Review**, which explains what changed between versions, highlights possible issues, and helps users decide which version to keep. Exact changes always come from deterministic diffs, while AI provides the natural-language explanation.
+## Download
 
-## Planned architecture
+| Device | Download | First step |
+|---|---|---|
+| Android | [ARM64 APK](https://github.com/Aazhs/ChronoVault/releases/latest/download/chronovault-android-arm64-v8a.apk) | Open the APK on most modern phones and confirm installation. |
+| macOS | [Universal ZIP](https://github.com/Aazhs/ChronoVault/releases/latest/download/chronovault-macos-universal.zip) | Unzip and move the app to Applications. |
+| Windows | [x64 ZIP](https://github.com/Aazhs/ChronoVault/releases/latest/download/chronovault-windows-x64.zip) | Extract the whole ZIP and run `chronovault.exe`. |
+| Linux | [x64 archive](https://github.com/Aazhs/ChronoVault/releases/latest/download/chronovault-linux-x64.tar.gz) | Extract and run `chronovault/chronovault`. |
 
-- **Flutter** provides one application shell for Linux, Windows, macOS, iOS, and Android.
-- **C++20 core** implements the high-performance file engine, custom stacks, version tree, hashing, snapshots, and sync queue.
-- **Dart FFI** connects Flutter to the C++ core.
-- **Supabase** provides authentication, PostgreSQL metadata, object storage, and realtime notifications.
-- The first release uses Supabase directly from the client. A small Edge Function layer can be added later for privileged operations, large-file orchestration, and conflict resolution.
-- **AI Version Review** is an opt-in analysis layer over stored diffs. It can summarize changes, identify risks, and compare versions without becoming the source of truth for file contents.
+See [installation and updates](docs/releases.md) for other Android builds, checksums and signing details. GitHub has no installable iPhone or iPad build.
 
-## Repository status
+## Try it in a minute
 
-The first parallel batch is implemented. That covers the C++ core foundation, operation engine, version graph, snapshots and offline sync, plus the Flutter shell and the Supabase schema. To set up, build and run everything, see [docs/getting-started.md](docs/getting-started.md). See [tasks.md](tasks.md) for status and verification commands, and [ARCHITECTURE.md](ARCHITECTURE.md) and [AI_CONTEXT.md](AI_CONTEXT.md) before implementing features.
+1. Select **Get started** to use the app folder. No account is required.
+2. In **Files**, choose **New file**, name it `notes.txt`, type a line and **Save**.
+3. Change the line and save again. Open the file’s **⋮ → Time travel** menu to preview both versions. Choose **Restore this version** to bring one back.
 
-- `core/`: C++20 core (`cmake -S . -B build && cmake --build build && ctest --test-dir build`)
-- `contracts/`: frozen JSON and ABI contracts
-- `app/`: Flutter application (`flutter test`)
-- `supabase/`: migrations, RLS and SQL tests
-- `docs/`: module documentation
+## Open a laptop folder on your phone
 
-See [native builds and release artifacts](docs/releases.md) for local packaging commands, Actions downloads and signing requirements.
+1. Start in the app folder on both devices. Choose **Sync → Sign in** and use the same account.
+2. On the laptop, go to **Files → New workspace from folder**. Pick a folder such as `minak`, confirm its name and choose **Create workspace**. On a narrow screen, look under **⋮**.
+3. Let the first sync finish. On the phone, go to **Sync → Your workspaces**, tap **Open** beside `minak`, then open **Files**.
 
-## License
+A workspace is one folder and its history. ChronoVault tracks the open workspace on each device. Keep the app running to record saves from other editors. See the [user guide](docs/user-guide.md) for existing folders, skipped files and sync troubleshooting.
 
-TBD
+## What you can do
+
+- **Files** — Browse and search folders, edit text, move or rename files, take snapshots and undo or redo changes. Yellow marks pending uploads and red marks failures.
+- **History** — Compare versions line by line, start a branch from an earlier version or request an optional AI explanation.
+- **Recovery** — Bring back deleted files, restore a whole workspace or check history integrity.
+- **Sync** — Queue offline edits, sync encrypted files and paths, review conflicts, see transfer sizes and invite other people.
+- **Settings** — Control recording and sync, choose a theme, view diagnostics and check for updates.
+
+Sync leaves working files readable on your device. The server can see metadata such as workspace names and file sizes. Cloud AI review separately sends selected changes and context after you approve the preview. [Read about privacy and recovery](docs/user-guide.md#privacy-and-sharing).
+
+## Developer documentation
+
+- [Setup and tests](docs/getting-started.md) · [Command-line tool](docs/cli.md) · [Packaging and releases](docs/releases.md)
+- [Flutter app and native interface](docs/app.md) · [C++ workspace](docs/core/workspace.md) · [External file capture](docs/core/capture.md)
+- [Version history](docs/core/graph.md) · [Snapshots](docs/core/snapshot.md) · [Offline queue](docs/core/sync.md)
+- [Cloud sync and AI review](docs/cloud.md) · [Supabase schema and permissions](docs/supabase.md)

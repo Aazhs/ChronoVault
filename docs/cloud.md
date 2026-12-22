@@ -1,6 +1,6 @@
 # Cloud sync, accounts and AI review (CV-10, CV-11, CV-13, CV-15)
 
-How the Flutter app talks to the native core and to Supabase, and how to deploy and verify the cloud side.
+For the steps on a laptop and phone, see the [user guide](user-guide.md#open-a-laptop-project-on-your-phone). This page covers the implementation, deployment and verification of sync and AI review.
 
 ## Production project
 
@@ -9,16 +9,15 @@ How the Flutter app talks to the native core and to Supabase, and how to deploy 
 | Supabase project | `chronovault` (ref `mpnnkmdhvvijcvdvdehf`, region `ap-south-1`) |
 | API URL | `https://mpnnkmdhvvijcvdvdehf.supabase.co` |
 | Client key | publishable key, compiled into the app as the default in `app/lib/cloud/cloud_config.dart` (safe to ship: every table has RLS) |
-| Migrations | `supabase/migrations/…000001` to `…000009`, all applied |
-| Edge Function | `review-version` (JWT verified), secret `GEMINI_API_KEY` set |
-| MCP | the hosted Supabase MCP (`https://mcp.supabase.com/mcp?project_ref=mpnnkmdhvvijcvdvdehf`) is registered for T3 agents |
+| Migrations | Apply [all migrations](../supabase/migrations) in timestamp order, including account keys and named folder workspaces. |
+| Edge Function | `review-version` requires an authenticated session and a server-side `GEMINI_API_KEY`. |
 
 Never commit the service-role key, the database password or the Gemini key. The app only ever holds the publishable key.
 
 Build-time overrides:
 
 ```sh
-flutter run --dart-define=SUPABASE_URL=http://127.0.0.1:54321 --dart-define=SUPABASE_ANON_KEY=<local anon key>  # local stack
+flutter run --dart-define=SUPABASE_URL=http://127.0.0.1:54321 --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"  # local stack
 flutter run --dart-define=CV_CLOUD=off      # no cloud at all
 flutter run --dart-define=CV_CORE=mock      # in-memory demo core instead of libchronovault
 ```
@@ -50,13 +49,13 @@ Run `flutter run -d macos` from `app/` to use the packaged core during developme
 
 One sync round:
 
-1. **Push.** Upload the content of pending operations whose file still has that content. Encrypted blobs are addressed at `snapshots/<workspace>/<64 hex HMAC>`. Then call `push_operations`, then `cv_sync_ack` the operations the server stored (accepted or duplicate). Rejected operations stay queued and are shown on the Sync page.
+1. **Push.** Export the referenced encrypted revisions from the native store when available. The fallback adapter can upload only matching content still in the working tree. Encrypted blobs are addressed at `snapshots/<workspace>/<64 hex HMAC>`. Then call `push_operations`, then `cv_sync_ack` the operations the server stored (accepted or duplicate). Rejected operations stay queued and are shown on the Sync page.
 2. **Pull.** Call `pull_operations_by_seq` from the stored cursor, minus an overlap of 50. Authenticate the operation envelopes, download and verify the required content, then call `cv_sync_import`. Divergent chains become conflict branches in the core and are never overwritten.
 3. **Materialize.** Imported operations that fast-forward the current branch update the working tree. A file is only written if it had no unrecorded local edits. Every downloaded blob is checked against its SHA-256, and files are written atomically. Anything skipped is listed as "needs attention".
 
 **Why `server_seq`** (migration `000009`): a pull cursor based on Lamport clocks can miss operations from a device that was offline, because its Lamport values can be lower than the cursor. `operations.server_seq` is assigned when a row is inserted. Causal order is kept because an operation is only pushed after its parents were pulled. The SQL test `09_sync_seq_members.sql` reproduces the miss with the old RPC.
 
-**When sync runs:** after an explicit unlock, two seconds after a local change, on a Realtime insert from another device, when the network comes back, on "Sync now", and on retry with exponential backoff (5 s doubling up to 5 min). Turn off "Sync automatically" to sync only on demand.
+With **Sync automatically** on, an unlocked workspace syncs after linking, shortly after a local change, on remote inserts and when connectivity returns. The current client also checks for missed operations on app resume and Realtime reconnection. Retry delays start at five seconds and grow to five minutes. **Sync now** requests a round manually. Refreshing **Your workspaces** fetches the project list separately from the contents of the open project.
 
 **Membership:** owners invite existing accounts by email with `invite_member(ws, invitee_email, member_role)`. The Sync page lists members through `workspace_member_list(ws)`, which exposes co-members' emails for that workspace only. Viewers can pull but not push; the server rejects their pushes and the UI explains why.
 
@@ -66,7 +65,7 @@ Local-first folders already have a plaintext state directory when linked. The co
 
 ## Sync byte accounting (CV-16)
 
-**Sync → Last sync** shows logical changes, new and reused content and confirmed upload sizes. Session totals accumulate completed rounds for the current sync controller. Incoming estimates appear separately. References with unavailable sizes are flagged and contribute zero. Snapshots report changed bytes and chunk reuse against the preceding snapshot. Operation sync counts whole files. The two sets of counters have different scopes.
+**Sync → Advanced settings → Last sync** shows logical changes, new and reused content and confirmed upload sizes. Session totals accumulate completed rounds for the current sync controller. Incoming estimates appear separately. References with unavailable sizes are flagged and contribute zero. Snapshots report changed bytes and chunk reuse against the preceding snapshot. Operation sync counts whole files. The two sets of counters have different scopes.
 
 The host keeps a receipt only when storage confirms a new immutable object. Existing objects and races lost to another uploader produce no receipt. For each batch, `SyncEngine` sends local `cv_sync_ack` the accepted or duplicate operation IDs and the corresponding successfully uploaded plaintext hashes. Each receipt is consumed at most once across batches. An empty receipt list tells the core that no new uploads were needed. The cloud sees only keyed addresses. Rejected operations remain queued.
 
@@ -76,10 +75,18 @@ See [native counter semantics](core/sync.md#delta-statistics-cv-16). Run `flutte
 
 ## Encrypted sync and recovery (CV-15)
 
-1. Choose **Sync → Start syncing** to link a folder. Only a new cloud workspace provisions a random 256-bit secret. The app verifies the secure-storage write before creating the cloud workspace. Each device stores its copy in `flutter_secure_storage` under a separate member and workspace slot. Keep local files and core state on trusted storage. Locking sync closes an encrypted native store. Its history is available again after unlocking. Working-tree files remain readable on disk.
-2. Choose **Unlock on this device** to read that slot for the session. Unlock relies on the platform's existing credential protection. Manual and background sync stay paused until unlock. **Lock sync**, sign-out, changing folders and unlinking clear the active session. An already submitted network request may finish.
-3. Choose **Show recovery key** and save the full code in a password manager. The code is a bearer secret. The app hides it after a minute or when backgrounded and never copies it automatically. **If the recovery key and every device copy are lost, ChronoVault cannot recover the encrypted data.**
-4. On a second device or invited member's account, open the cloud workspace and choose **Import recovery key**. Transfer the code through a trusted separate channel. Membership alone gives no decryption key. The code checks its workspace, key id, generation and creation time. Import needs a connection to verify existing history before saving. Empty workspaces have no history to verify. A different existing local key is never silently overwritten.
+### Account and project selection
+
+On sign-in, the Sync screen tries to connect the current folder unless the user previously stopped syncing it. A known folder keeps its workspace ID. Otherwise the default is the earliest workspace the account owns, with the UUID breaking ties. Shared memberships are never selected automatically. For a new owner, `create_account_workspace` creates **My workspace**.
+
+**New workspace from folder** and **Sync this folder** request a separate named project via `create_folder_workspace` for an unlinked project. Reopening a recognized folder reuses its history. The client refuses to bind a folder with unrelated history to a different project. A mobile client opening a project from **Your workspaces** uses an app-local directory. Desktop users choose the destination. See the [database contracts](supabase.md#account-workspaces) for ownership checks.
+
+### Unlock and recovery
+
+- Each new workspace has its own random secret. The client stores a device copy in secure storage scoped to the member and workspace. It wraps the secret with a password-derived account key and saves the encrypted envelope with the new workspace.
+- Another device signed into the same account can unlock the project without exchanging a recovery code. A restored session can use a saved device key. If the client needs the account key again, it asks the user to confirm the password.
+- Owners can use **Sync → Advanced settings → Show recovery key** for a private backup. Older projects and invited members may have no account envelope. On a locked device, use **Import recovery key** or **Trouble unlocking?**, then **Save and unlock**. Import verifies available remote history before saving the key. Keep the code private and use a trusted channel for a member who needs it.
+- **Lock sync** clears the active key and closes an encrypted native store. Local working files remain readable. **Stop syncing** preserves local history, the device key and the cloud copy, and prevents automatic relinking. **Start syncing** reconnects the folder. Disabling automatic sync only pauses automatic transfers.
 
 ### Cloud format and limits
 
@@ -110,10 +117,10 @@ Flow: Compare → AI review. Nothing is sent until the user has turned on consen
 - **Server** (`supabase/functions/review-version/`): the function verifies the JWT and workspace membership, then checks the `version_reviews` cache. On a miss it calls Gemini with structured JSON output. The primary model is `gemini-3.5-flash`; on 429 or 5xx it retries, then falls back to `gemini-3.5-flash-lite`. It validates the output and caches it. The provider, model and prompt version are stored with every review. The diff is passed to the model as data, never as instructions.
 - **Rules:** a review is advisory only. It never changes files, and the exact diff is shown next to it.
 
-Change the model without redeploying:
+Set a model override for the target project.
 
 ```sh
-supabase secrets set --remote=<ref> GEMINI_MODEL=gemini-3.8-flash --yes
+supabase secrets set --remote="$SUPABASE_PROJECT_REF" GEMINI_MODEL="$GEMINI_MODEL" --yes
 ```
 
 ## Deploying
@@ -141,9 +148,11 @@ The local `supabase/config.toml` already contains this callback. Existing
 confirmation emails keep their original redirect, so create a new confirmation
 email after changing the setting.
 
-`.github/workflows/supabase-deploy.yml` runs the same commands from GitHub (Actions → Deploy Supabase → Run workflow, on `main`). Its secrets (`SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD`, `SUPABASE_PROJECT_REF`) live in the `production` environment, which only the `main` branch can deploy from, so PR branches cannot read them. Rotate the access token in the Supabase dashboard and update it with `gh secret set SUPABASE_ACCESS_TOKEN --env production`.
+The [Deploy Supabase workflow](../.github/workflows/supabase-deploy.yml) runs on demand from `main`. It reads `SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD` and `SUPABASE_PROJECT_REF` from the production environment. Choose `verification_only` to run the named-folder test against the existing deployment without deploying changes. Choose `verify_folder_sync` to run that test after a deployment.
 
 ## Verifying
+
+Run Flutter tests from `app/` and other commands from the repository root.
 
 | Check | Command | Needs |
 |---|---|---|
@@ -151,6 +160,8 @@ email after changing the setting.
 | Two-device sync, fake server | `flutter test test/cloud/sync_engine_test.dart` | CMake and a C++20 compiler |
 | SQL, including `server_seq` and invites | `CV_START_TEMP_CLUSTER=1 bash supabase/tests/run_local.sh` | PostgreSQL |
 | Edge Function logic | `deno test supabase/functions/review-version/review_test.ts` | Deno |
-| **Live M3 on production** | `SUPABASE_URL=… SUPABASE_ANON_KEY=… SUPABASE_SERVICE_ROLE_KEY=… scripts/live_smoke.sh` | network, service-role key |
+| Account setup and named workspaces | `flutter test test/cloud/account_sync_test.dart test/features/sync_workspaces_test.dart` | Native build toolchain |
+| Live project sync with two clients | `CV_LIVE_FOLDER_ONLY=1 bash scripts/live_smoke.sh` | Test project credentials and Flutter dependencies |
+| Live sync, membership and AI review | `bash scripts/live_smoke.sh` | Test project credentials and configured Edge Function |
 
-The live script creates two throwaway, pre-confirmed users with the Admin API. It runs two native-core devices through real Postgres, Storage, RLS and the Gemini Edge Function, then deletes the users, their workspaces and their blobs. Last run: 2026-12-21, passed in 14 s.
+For live tests, run `flutter pub get` in `app/` first. Supply `SUPABASE_URL`, `SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY` in a trusted test environment. The script creates temporary confirmed accounts and attempts to remove their blobs, workspaces and accounts on exit. The folder test uses one account on two clients. The full test uses two accounts.
