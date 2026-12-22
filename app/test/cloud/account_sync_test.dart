@@ -183,6 +183,40 @@ void main() {
     },
   );
 
+  test('repairs a stale linked workspace on the next sync', () async {
+    final repo = FakeCloudRepository(server);
+    await repo.signUp(email: email, password: password);
+    final c = device(repo);
+    await c.read(preferencesProvider).setAutoSync(false);
+    final root = folder('stale-link');
+    await c.read(workspaceRootProvider.notifier).select(root);
+    await c.read(onboardingDoneProvider.notifier).complete();
+    await c.read(coreSessionProvider.future);
+    final controller = c.read(syncControllerProvider.notifier);
+    await controller.connectAccountFolder(root);
+    final old = c.read(linkedWorkspaceProvider)!;
+
+    final replacement = const Uuid().v4();
+    await repo.createWorkspace(id: replacement, name: 'Replacement');
+    final replacementKey = await WorkspaceKey.generate(replacement);
+    final account = await repo.accountKey;
+    server.envelopes[(repo.currentUser!.id, replacement)] = await account!.wrap(
+      replacementKey,
+    );
+    // Make the replacement workspace the account default while retaining the
+    // old local workspace in the untouched folder.
+    server.created[old] = DateTime.utc(2030);
+    await c.read(linkedWorkspaceProvider.notifier).set(replacement);
+
+    await controller.syncNow();
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+
+    expect(c.read(linkedWorkspaceProvider), replacement);
+    final info = await (c.read(coreServiceProvider) as FfiCoreService)
+        .workspaceInfo();
+    expect(info.workspaceId, replacement);
+  });
+
   test(
     'legacy links take priority and only recovery unlocks a missing key',
     () async {

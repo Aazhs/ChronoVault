@@ -419,6 +419,18 @@ class SyncController extends Notifier<SyncState> {
     final root = ref.read(workspaceRootProvider);
     if (repo == null || ws == null || root == null) return;
     if (repo.currentUser == null) return;
+    // Inspect the encrypted header before requiring an unlocked key. This
+    // lets a device repair a stale link left by an older build after restart.
+    final core = ref.read(coreServiceProvider);
+    if (core is EncryptedWorkspaceCore) {
+      final stateDir = await ref.read(stateDirResolverProvider)(root);
+      final stored = await core.storedWorkspace(stateDir);
+      if (stored != null && stored.workspaceId != ws) {
+        await _repairWorkspaceMismatch(root, ws);
+        _schedule(immediate: true);
+        return;
+      }
+    }
     if (ref.read(workspaceKeyProvider) != WorkspaceKeyPhase.unlocked) return;
     final keys = ref.read(workspaceKeyProvider.notifier);
     final cipher = keys.cipher;
@@ -440,14 +452,12 @@ class SyncController extends Notifier<SyncState> {
     try {
       final ready = await ref.read(coreSessionProvider.future);
       if (!ready || cancel.isCancelled) return;
-      final core = ref.read(coreServiceProvider);
       final info = await core.workspaceInfo();
       cancel.throwIfCancelled();
       if (info.workspaceId != ws) {
-        throw const CoreException(
-          CoreErrorCode.invalidState,
-          'This folder belongs to a different workspace than the linked one',
-        );
+        await _repairWorkspaceMismatch(root, ws);
+        _schedule(immediate: true);
+        return;
       }
       final registration = '${repo.currentUser!.id}:${info.deviceId}';
       if (!_registeredDevices.contains(registration)) {
@@ -519,6 +529,25 @@ class SyncController extends Notifier<SyncState> {
         _schedule();
       }
     }
+  }
+
+  /// Repairs a stale preference left by an older device build or a folder
+  /// that was linked before account workspaces became automatic. A folder
+  /// with real history is never replaced. [connectAccountFolder] reports that
+  /// case to the user instead of deleting anything.
+  Future<void> _repairWorkspaceMismatch(String root, String linkedId) async {
+    final repo = _repo;
+    if (repo == null || repo.currentUser == null) return;
+    final workspaces = await repo.listWorkspaces();
+    final stillMember = workspaces.any((workspace) => workspace.id == linkedId);
+    if (!stillMember) {
+      await ref.read(preferencesProvider).setLinkedWorkspaceId(root, null);
+      ref.invalidate(linkedWorkspaceProvider);
+    }
+    await connectAccountFolder(
+      root,
+      workspaceId: stillMember ? linkedId : null,
+    );
   }
 
   /// Call after the user accepts [folder], before opening it locally. A fresh
