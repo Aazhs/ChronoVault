@@ -23,6 +23,7 @@ class WorkspacePage extends ConsumerStatefulWidget {
 
 class _WorkspacePageState extends ConsumerState<WorkspacePage> {
   String _filter = '';
+  final Set<String> _expanded = <String>{};
 
   CoreService get _core => ref.read(coreServiceProvider);
 
@@ -119,6 +120,7 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
     final files = ref.watch(workspaceFilesProvider);
     final root = ref.watch(workspaceRootProvider);
     final history = ref.watch(historyProvider).value;
+    final pending = ref.watch(workspacePendingFilesProvider).value ?? const {};
     final branch = history?.branchById(history.currentBranch);
     final showNewFileFab = files.asData?.value.isNotEmpty ?? true;
     return Scaffold(
@@ -182,17 +184,13 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
               ),
             );
           }
-          final shown = _filter.isEmpty
-              ? list
-              : [
-                  for (final f in list)
-                    if (f.path.toLowerCase().contains(_filter.toLowerCase())) f,
-                ];
+          final tree = _FileTree.fromFiles(list);
+          final rows = tree.rows(filter: _filter, expanded: _expanded);
           return RefreshIndicator(
             onRefresh: () async => ref.invalidate(workspaceFilesProvider),
             child: ListView.builder(
               padding: const EdgeInsets.only(bottom: 88),
-              itemCount: shown.length + 1,
+              itemCount: rows.length + 1,
               itemBuilder: (context, i) {
                 if (i == 0) {
                   return Padding(
@@ -200,7 +198,7 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
                     child: TextField(
                       decoration: InputDecoration(
                         prefixIcon: const Icon(Icons.search),
-                        hintText: 'Filter ${list.length} files',
+                        hintText: 'Search ${list.length} files',
                         border: const OutlineInputBorder(),
                         isDense: true,
                       ),
@@ -208,9 +206,41 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
                     ),
                   );
                 }
-                final f = shown[i - 1];
+                final row = rows[i - 1];
+                if (row.node.isFolder) {
+                  final open =
+                      _filter.isNotEmpty || _expanded.contains(row.node.path);
+                  return ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.only(
+                      left: 12 + row.depth * 18,
+                      right: 12,
+                    ),
+                    leading: Icon(
+                      open ? Icons.folder_open : Icons.folder_outlined,
+                    ),
+                    title: Text(
+                      row.node.name,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    trailing: Icon(
+                      open ? Icons.expand_less : Icons.expand_more,
+                      size: 20,
+                    ),
+                    onTap: () => setState(() {
+                      if (_expanded.contains(row.node.path)) {
+                        _expanded.remove(row.node.path);
+                      } else {
+                        _expanded.add(row.node.path);
+                      }
+                    }),
+                  );
+                }
+                final f = row.node.file!;
                 return _FileTile(
                   file: f,
+                  depth: row.depth,
+                  status: pending[f.path],
                   onOpen: () => context.push(AppRoutes.editor(f.path)),
                   onHistory: () => context.push(AppRoutes.fileHistory(f.path)),
                   onRename: () => _rename(f, move: false),
@@ -226,9 +256,109 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
   }
 }
 
+final workspacePendingFilesProvider =
+    FutureProvider.autoDispose<Map<String, QueueState>>((ref) async {
+      ref.watch(coreStateChangesProvider);
+      try {
+        final pending = await ref.watch(coreServiceProvider).syncPending();
+        final result = <String, QueueState>{};
+        for (final item in pending) {
+          result[item.operation.path] = item.state;
+          final moved = item.operation.newPath;
+          if (moved != null) result[moved] = item.state;
+        }
+        return result;
+      } on Object {
+        return const {};
+      }
+    });
+
+class _FileTreeNode {
+  _FileTreeNode.folder(this.path) : file = null, children = <_FileTreeNode>[];
+  _FileTreeNode.file(this.file) : path = file!.path, children = const [];
+
+  final String path;
+  final WorkspaceFile? file;
+  final List<_FileTreeNode> children;
+  bool get isFolder => file == null;
+  String get name => path.isEmpty ? 'Workspace' : p.posix.basename(path);
+}
+
+class _FileTreeRow {
+  const _FileTreeRow(this.node, this.depth);
+  final _FileTreeNode node;
+  final int depth;
+}
+
+class _FileTree {
+  _FileTree(this.root);
+  final _FileTreeNode root;
+
+  factory _FileTree.fromFiles(Iterable<WorkspaceFile> files) {
+    final root = _FileTreeNode.folder('');
+    for (final file in files) {
+      var parent = root;
+      final parts = file.path.split('/');
+      for (var i = 0; i < parts.length - 1; i++) {
+        final path = parts.take(i + 1).join('/');
+        parent = parent.children.firstWhere(
+          (child) => child.path == path,
+          orElse: () {
+            final created = _FileTreeNode.folder(path);
+            parent.children.add(created);
+            return created;
+          },
+        );
+      }
+      parent.children.add(_FileTreeNode.file(file));
+    }
+    void sort(_FileTreeNode node) {
+      node.children.sort((a, b) {
+        if (a.isFolder != b.isFolder) return a.isFolder ? -1 : 1;
+        return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      });
+      for (final child in node.children) {
+        if (child.isFolder) sort(child);
+      }
+    }
+
+    sort(root);
+    return _FileTree(root);
+  }
+
+  List<_FileTreeRow> rows({
+    required String filter,
+    required Set<String> expanded,
+  }) {
+    final query = filter.trim().toLowerCase();
+    final result = <_FileTreeRow>[];
+    bool include(_FileTreeNode node) {
+      if (query.isEmpty) return true;
+      if (node.path.toLowerCase().contains(query)) return true;
+      return node.children.any(include);
+    }
+
+    void walk(_FileTreeNode node, int depth) {
+      for (final child in node.children) {
+        if (!include(child)) continue;
+        result.add(_FileTreeRow(child, depth));
+        if (child.isFolder &&
+            (query.isNotEmpty || expanded.contains(child.path))) {
+          walk(child, depth + 1);
+        }
+      }
+    }
+
+    walk(root, 0);
+    return result;
+  }
+}
+
 class _FileTile extends StatelessWidget {
   const _FileTile({
     required this.file,
+    required this.depth,
+    required this.status,
     required this.onOpen,
     required this.onHistory,
     required this.onRename,
@@ -237,6 +367,8 @@ class _FileTile extends StatelessWidget {
   });
 
   final WorkspaceFile file;
+  final int depth;
+  final QueueState? status;
   final VoidCallback onOpen;
   final VoidCallback onHistory;
   final VoidCallback onRename;
@@ -246,13 +378,24 @@ class _FileTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dir = p.posix.dirname(file.path);
+    final theme = Theme.of(context);
+    final statusColor = switch (status) {
+      QueueState.failed => theme.colorScheme.error,
+      QueueState.pending || QueueState.inFlight => const Color(0xffe5ad24),
+      _ => null,
+    };
     return ListTile(
-      leading: const Icon(Icons.description_outlined),
-      title: Text(p.posix.basename(file.path)),
+      dense: true,
+      contentPadding: EdgeInsets.only(left: 12 + depth * 18, right: 12),
+      leading: Icon(Icons.description_outlined, color: statusColor),
+      title: Text(
+        p.posix.basename(file.path),
+        style: TextStyle(color: statusColor),
+      ),
       subtitle: Text(
         dir == '.'
             ? formatBytes(file.size)
-            : '$dir · ${formatBytes(file.size)}',
+            : '${formatBytes(file.size)}${status == null ? '' : ' · ${status == QueueState.failed ? 'sync failed' : 'unsynced'}'}',
       ),
       onTap: onOpen,
       trailing: PopupMenuButton<String>(
